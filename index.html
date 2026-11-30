@@ -55,7 +55,9 @@ button.alt{background:var(--g)}
   <label>VR: EYE SPACING SHIFT <span id="ipdv"></span> px</label>
   <input id="ipd" type="range" min="-40" max="40" step="1">
   <label>VR: IMAGE SIZE <span id="scv"></span>%</label>
-  <input id="scale" type="range" min="60" max="100" step="1">
+  <input id="scale" type="range" min="60" max="120" step="1">
+  <label>VOICE LANGUAGE (en-IN, en-US, en-GB...)</label>
+  <input id="lang" type="text" autocomplete="off">
   <div class="row"><input id="wake" type="checkbox"><span>Voice needs wake word "Jarvis"</span></div>
   <div class="row"><input id="voice" type="checkbox"><span>Spoken replies</span></div>
   <div class="row"><input id="remember" type="checkbox"><span>Remember key on this device</span></div>
@@ -65,19 +67,20 @@ button.alt{background:var(--g)}
 </div></div>
 
 <button id="vrbtn">VR</button>
-<form id="ui"><input id="cmd" placeholder="Ask Jarvis&hellip; (or say &quot;Jarvis, where is my phone?&quot;)" autocomplete="off"><button>SEND</button></form>
+<form id="ui"><input id="cmd" placeholder="Ask Jarvis&hellip; (or say &quot;Jarvis, where is my phone?&quot;)" autocomplete="off"><button type="button" id="talk" class="alt">TALK</button><button>SEND</button></form>
 
 <script>
 const $=id=>document.getElementById(id);
 const C='#3df2ff', G='#ffc83d', TAU=Math.PI*2;
-const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,wake:true,voice:true,remember:true,ipd:0,scale:90,vr:false};
+const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,wake:true,voice:true,remember:true,ipd:0,scale:100,vr:false,lang:'en-IN'};
 try{Object.assign(S,JSON.parse(localStorage.getItem('jarvis-vision')||'{}'))}catch(e){}
+if(S.scale===90) S.scale=100;
 
 /* ---------- boot form ---------- */
 function fillForm(){
   $('key').value=S.key; $('model').value=S.model; $('base').value=S.base;
   $('interval').value=S.interval; $('ipd').value=S.ipd; $('scale').value=S.scale;
-  $('wake').checked=S.wake; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
+  $('lang').value=S.lang||'en-IN'; $('wake').checked=S.wake; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
 }
 function sliderLabels(){$('ivv').textContent=$('interval').value;$('ipdv').textContent=$('ipd').value;$('scv').textContent=$('scale').value}
 ['interval','ipd','scale'].forEach(i=>$(i).addEventListener('input',sliderLabels));
@@ -86,7 +89,7 @@ function readForm(){
   S.base=($('base').value.replace(/\s/g,'')||'https://api.openai.com').replace(/\/+$/,'');
   if(!/^https?:\/\//i.test(S.base)) S.base='https://'+S.base;
   S.interval=+$('interval').value; S.ipd=+$('ipd').value; S.scale=+$('scale').value;
-  S.wake=$('wake').checked; S.voice=$('voice').checked; S.remember=$('remember').checked;
+  S.lang=$('lang').value.replace(/\s/g,'')||'en-IN'; S.wake=$('wake').checked; S.voice=$('voice').checked; S.remember=$('remember').checked;
 }
 function save(){
   const o=Object.assign({},S); if(!S.remember) o.key='';
@@ -189,7 +192,9 @@ function say(txt){
   const u=new SpeechSynthesisUtterance(txt), vs=speechSynthesis.getVoices();
   u.voice=vs.find(v=>/en-GB/i.test(v.lang)&&/daniel|arthur|oliver|male/i.test(v.name))||vs.find(v=>/en-GB/i.test(v.lang))||null;
   u.pitch=.85; u.rate=1.02; speaking=true;
-  u.onend=u.onerror=()=>{speaking=false;quietUntil=performance.now()+800};
+  const done=()=>{if(speaking){speaking=false;quietUntil=performance.now()+300;setTimeout(spawnRec,350)}};
+  u.onend=u.onerror=done; setTimeout(done,4000+txt.length*90);
+  try{if(rec&&recRunning)rec.stop()}catch(e){}
   speechSynthesis.speak(u);
 }
 function beep(f,d){
@@ -198,24 +203,57 @@ function beep(f,d){
     g.gain.value=.05;o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+d)}catch(e){}
 }
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let heardText='', heardAt=0, micState='OFF', recWanted=false, recRunning=false, recRetry=0, recTimer=null;
+const WAKE=/\b(?:hey |ok |okay )?(jarvis|jarvas|jarvus|jarvice|jarviz|jervis|gervais|garvis|charvis|harvis|javis|travis|service|jar vis|java is|jar is)\b[,.!?]*/i;
 function startListening(){
-  if(!SR){logText='Voice recognition is not supported in this browser. Use the text bar.';return}
-  rec=new SR(); rec.continuous=true; rec.interimResults=false; rec.lang='en-US';
-  rec.onstart=()=>{listening=true};
-  rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++) if(e.results[i].isFinal) heard(e.results[i][0].transcript.trim())};
-  rec.onerror=ev=>{if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){listening=false;running&&(logText='Microphone access denied. Use the text bar.');rec=null}};
-  rec.onend=()=>{listening=false;if(running&&rec) setTimeout(()=>{try{rec.start()}catch(e){}},300)};
-  try{rec.start()}catch(e){}
+  if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the TALK button or the text bar.';logShown=0;return}
+  recWanted=true; spawnRec();
 }
-const WAKE=/\b(jarvis|jarvas|travis|jarvus)\b[,.!?]*/i;
+function ensureRec(){ if(SR&&micState!=='MIC DENIED'&&micState!=='NO MIC'){recWanted=true;spawnRec()} }
+function spawnRec(){
+  if(!recWanted||recRunning||speaking||!running) return;
+  clearTimeout(recTimer);
+  const r=new SR(); rec=r;
+  r.continuous=true; r.interimResults=true; r.maxAlternatives=3; r.lang=S.lang||'en-IN';
+  r.onstart=()=>{recRunning=true;listening=true;micState='LISTENING';recRetry=0};
+  r.onresult=e=>{
+    for(let i=e.resultIndex;i<e.results.length;i++){
+      const res=e.results[i]; let txt=(res[0].transcript||'').trim();
+      if(res.isFinal){
+        for(let a=0;a<res.length;a++){ if(WAKE.test(res[a].transcript)){txt=res[a].transcript.trim();break} }
+        heardText=txt; heardAt=performance.now(); heard(txt);
+      } else {
+        heardText=txt+' ...'; heardAt=performance.now();
+        if(S.wake&&!speaking&&WAKE.test(txt)&&performance.now()>=armedUntil){armedUntil=performance.now()+8000;beep(660,.06)}
+      }
+    }
+  };
+  r.onerror=ev=>{
+    if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){recWanted=false;micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the TALK button and text bar.';logShown=0}
+    else if(ev.error==='audio-capture'){recWanted=false;micState='NO MIC';logText='No microphone found. Use the text bar.';logShown=0}
+    else if(ev.error==='network'){micState='MIC NET ERR'}
+  };
+  r.onend=()=>{
+    recRunning=false; listening=false;
+    if(micState==='LISTENING') micState='RESTART';
+    if(recWanted){recRetry++;recTimer=setTimeout(spawnRec,Math.min(4000,250*recRetry))}
+  };
+  try{r.start()}catch(e){recRunning=false}
+}
 function heard(txt){
   if(!txt||speaking||performance.now()<quietUntil) return;
   const armed=performance.now()<armedUntil, m=WAKE.test(txt);
   if(S.wake&&!armed&&!m) return;
   const cmd=txt.replace(WAKE,'').replace(/^[\s,.]+/,'').trim();
   armedUntil=0;
-  if(!cmd){say('Yes, sir?');armedUntil=performance.now()+7000;return}
+  if(!cmd){say('Yes, sir?');armedUntil=performance.now()+9000;return}
   command(cmd);
+}
+function heardLine(cx,y,u,maxW){
+  if(performance.now()-heardAt>5000||!heardText) return;
+  ctx.font=`600 ${9*u}px Rajdhani,monospace`; ctx.textAlign='center'; ctx.fillStyle='#9fe8ff';
+  let t=heardText; while(t.length>6&&ctx.measureText('HEARD: '+t).width>maxW) t=t.slice(1);
+  ctx.fillText('HEARD: '+t,cx,y);
 }
 function command(cmd){
   const l=cmd.toLowerCase();
@@ -236,10 +274,11 @@ function setVR(v){
   S.vr=v; save(); $('ui').style.display=v?'none':'flex'; $('vrbtn').textContent=v?'EXIT VR':'VR';
   if(v) enterFS(); else try{document.fullscreenElement&&document.exitFullscreen()}catch(e){}
 }
+$('talk').onclick=()=>{armedUntil=performance.now()+9000;beep(660,.06);ensureRec();heardText='';logText='Listening...';logShown=0};
 $('vrbtn').onclick=()=>setVR(!S.vr);
 cv.addEventListener('pointerup',()=>{
   const n=performance.now();
-  if(n-lastTap<350){setVR(!S.vr)} else {armedUntil=n+7000;beep(660,.06);status='LISTENING'}
+  if(n-lastTap<350){setVR(!S.vr)} else {armedUntil=n+8000;beep(660,.06);ensureRec()}
   lastTap=n;
 });
 
@@ -265,7 +304,7 @@ $('go').onclick=()=>start(false); $('govr').onclick=()=>start(true);
 /* ---------- rendering ---------- */
 function viewports(hb){
   if(!S.vr) return [{x:0,y:0,w:W,h:H,s:0,hb}];
-  const hw=W/2,d=Math.min(hw,H)*S.scale/100,y=(H-d)/2;
+  const hw=W/2,d=Math.min(hw,Math.min(hw,H)*S.scale/100),y=(H-d)/2;
   return [{x:hw/2-d/2+S.ipd,y,w:d,h:d,s:1,hb:y+d,circ:true},{x:hw+hw/2-d/2-S.ipd,y,w:d,h:d,s:-1,hb:y+d,circ:true}];
 }
 function cover(vp){
@@ -309,11 +348,11 @@ function drawEye(vp){
   ctx.fillStyle=vg; ctx.fillRect(vp.x,vp.y,vp.w,vp.h);
   const layer=(d,fn)=>{ctx.save();ctx.translate(vp.s*d*2.5*u,0);fn();ctx.restore()};
   if(vp.circ){
-    const iv={x:vp.x+.15*vp.w,y:vp.y+.17*vp.h,w:.7*vp.w,h:.52*vp.h,s:vp.s}, ih=iv.y+iv.h;
-    layer(1,()=>ringHud(vp,u));
+    const vis={top:Math.max(vp.y,0),bot:Math.min(vp.y+vp.h,H)}, iv={x:vp.x+.15*vp.w,y:vis.top+.17*vp.w+12*u,w:.7*vp.w,h:.5*vp.w,s:vp.s}, ih=iv.y+iv.h;
+    layer(1,()=>ringHud(vp,u,vis));
     layer(2,()=>reticle(iv,u,ih));
     layer(3,()=>panels(iv,u,ih,vp));
-    layer(1,()=>ringBottom(vp,u));
+    layer(1,()=>ringBottom(vp,u,vis));
   } else {
     layer(1,()=>frameHud(vp,u,hb));
     layer(2,()=>reticle(vp,u,hb));
@@ -341,6 +380,9 @@ function frameHud(vp,u,hb){
   ctx.fillText(`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,x0+8*u,y0+40*u);
   ctx.fillStyle=status.startsWith('ERR')||status==='NO API KEY'?'#ff6b5e':C;
   ctx.fillText(status,x0+8*u,y0+54*u);
+  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(performance.now()<armedUntil?G:C);
+  ctx.fillText('MIC '+(performance.now()<armedUntil?'ARMED':micState),x0+8*u,y0+66*u);
+  heardLine(vp.x+vp.w/2,y0+34*u,u,vp.w-40*u);
   ctx.fillStyle=C; ctx.textAlign='right';
   ctx.fillText(`LAT ${lat||'--'} MS`,x1-8*u,y0+40*u);
   ctx.fillText(`OBJ ${String(targets.filter(t=>t.miss<2).length).padStart(2,'0')}`,x1-8*u,y0+54*u);
@@ -351,7 +393,7 @@ function frameHud(vp,u,hb){
   for(let y=top+off,i=0;y<bot;y+=10*u,i++){const l=i%3?4*u:9*u;ctx.moveTo(x0+2*u,y);ctx.lineTo(x0+2*u+l,y)}
   ctx.stroke(); ctx.globalAlpha=1;
 }
-function ringHud(vp,u){
+function ringHud(vp,u,vis){
   const cx=vp.x+vp.w/2,cy=vp.y+vp.h/2,R=vp.w/2-5*u;
   ctx.strokeStyle=C; ctx.lineWidth=2*u; glow(C,6*u);
   ctx.beginPath();ctx.arc(cx,cy,R,0,TAU);ctx.stroke();
@@ -360,15 +402,19 @@ function ringHud(vp,u){
   for(let i=0;i<72;i++){const a=i/72*TAU,l=i%6?3*u:7*u,r0=R-17*u;ctx.moveTo(cx+Math.cos(a)*r0,cy+Math.sin(a)*r0);ctx.lineTo(cx+Math.cos(a)*(r0-l),cy+Math.sin(a)*(r0-l))}
   ctx.stroke(); ctx.globalAlpha=1;
   ctx.textAlign='center'; ctx.fillStyle=C; ctx.font=`700 ${10*u}px Orbitron,monospace`;
-  ctx.fillText('J.A.R.V.I.S.',cx,vp.y+42*u);
+  ctx.fillText('J.A.R.V.I.S.',cx,vis.top+42*u);
   ctx.font=`600 ${9*u}px Orbitron,monospace`; ctx.fillStyle=status.startsWith('ERR')||status==='NO API KEY'?'#ff6b5e':C;
-  ctx.fillText(status,cx,vp.y+56*u);
+  ctx.fillText(status,cx,vis.top+56*u);
+  const armed=performance.now()<armedUntil;
+  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(armed?G:C);
+  ctx.fillText('MIC '+(armed?'ARMED':micState),cx,vis.top+68*u);
+  heardLine(cx,vis.top+80*u,u,vp.w*.6);
 }
-function ringBottom(vp,u){
+function ringBottom(vp,u,vis){
   const cx=vp.x+vp.w/2,d=vp.w,hot=speaking||performance.now()<armedUntil,col=hot?G:C;
   segGauge(cx-.36*d,vp.y+.74*d,16*u,Math.min(1,fps/60),'FPS',u);
   segGauge(cx+.36*d,vp.y+.74*d,16*u,lat?Math.max(0,1-lat/3000):0,'NET',u);
-  const ry=vp.y+d-34*u;
+  const ry=vis.bot-30*u;
   ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1.5*u; ctx.beginPath();ctx.arc(cx,ry,15*u,0,TAU);ctx.stroke();
   ctx.lineWidth=3*u; for(let k=0;k<3;k++){const a=time*(hot?3:1)+k*2.094;ctx.beginPath();ctx.arc(cx,ry,10*u,a,a+1.1);ctx.stroke()}
   ctx.globalAlpha=.55+.4*Math.sin(time*(hot?8:2.5)); ctx.beginPath();ctx.arc(cx,ry,4*u,0,TAU);ctx.fill(); ctx.globalAlpha=1;
@@ -376,7 +422,7 @@ function ringBottom(vp,u){
     ctx.font=`600 ${10*u}px Rajdhani,monospace`; ctx.textAlign='left';
     const w=.5*d, ls=wrap(logText.slice(0,Math.floor(logShown)),w-12*u,3);
     if(ls.length){
-      const bh=(ls.length*12+8)*u, bx=cx-w/2, by=vp.y+.71*d;
+      const bh=(ls.length*12+8)*u, bx=cx-w/2, by=ry-18*u-bh;
       ctx.fillStyle='rgba(0,18,28,.65)'; ctx.fillRect(bx,by,w,bh);
       ctx.strokeStyle=C; ctx.lineWidth=1*u; ctx.globalAlpha=.6; ctx.strokeRect(bx,by,w,bh); ctx.globalAlpha=1;
       ctx.fillStyle='#dffcff'; ls.forEach((l,i)=>ctx.fillText(l,bx+6*u,by+(12+i*12)*u-2*u));
