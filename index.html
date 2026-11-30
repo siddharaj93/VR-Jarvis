@@ -82,8 +82,9 @@ function fillForm(){
 function sliderLabels(){$('ivv').textContent=$('interval').value;$('ipdv').textContent=$('ipd').value;$('scv').textContent=$('scale').value}
 ['interval','ipd','scale'].forEach(i=>$(i).addEventListener('input',sliderLabels));
 function readForm(){
-  S.key=$('key').value.trim(); S.model=$('model').value.trim()||'gpt-4.1-mini';
-  S.base=($('base').value.trim()||'https://api.openai.com').replace(/\/+$/,'');
+  S.key=$('key').value.replace(/[^\x21-\x7E]/g,''); S.model=$('model').value.trim()||'gpt-4.1-mini';
+  S.base=($('base').value.replace(/\s/g,'')||'https://api.openai.com').replace(/\/+$/,'');
+  if(!/^https?:\/\//i.test(S.base)) S.base='https://'+S.base;
   S.interval=+$('interval').value; S.ipd=+$('ipd').value; S.scale=+$('scale').value;
   S.wake=$('wake').checked; S.voice=$('voice').checked; S.remember=$('remember').checked;
 }
@@ -158,7 +159,7 @@ async function scan(){
     merge(j.objects||[],!!q);
     status=listening?'LISTENING':'ONLINE';
   }catch(e){
-    status='ERR: '+String(e.message||e).slice(0,40); lastScan=performance.now()+3000;
+    status='ERR: '+String(e.message||e).replace(/^Failed to execute 'fetch' on 'Window': /,'').slice(0,70); lastScan=performance.now()+3000;
     if(q) say('I seem to have lost my connection, sir.');
   }
   inflight=false;
