@@ -102,7 +102,7 @@ let stream=null, rec=null, wakeLock=null, lastTap=0, audioCtx=null;
 const GLmul=()=>S.vr?0.45:1;
 
 function resize(){
-  dpr=Math.min(window.devicePixelRatio||1,2); W=innerWidth; H=innerHeight;
+  dpr=Math.min(window.devicePixelRatio||1,1.5); W=innerWidth; H=innerHeight;
   cv.width=W*dpr; cv.height=H*dpr;
 }
 addEventListener('resize',resize); resize();
@@ -113,9 +113,9 @@ const pat=(()=>{const p=document.createElement('canvas');p.width=4;p.height=4;co
 /* ---------- OpenAI ---------- */
 const SYS=`You are J.A.R.V.I.S., a calm, dry-witted AI assistant looking through the user's camera (their point of view). Reply with JSON only.
 Coordinates: x,y = top-left of an object's bounding box and w,h = its size, all normalized 0..1 relative to the image width and height. Be as tight and accurate as you can.
-Ambient update: list up to 5 distinct, salient objects (label 1-3 words, note max 6 words such as colour or state), is_target=false, speech empty.
-User request: answer in "speech" (max 2 short sentences, understated British butler tone, say "sir" at most occasionally). Box every object you refer to with is_target=true. If asked to find something that is not visible, say so and return no is_target objects. Also fill "track" with a short noun phrase for what should stay highlighted on later frames (empty if nothing).
-If told to keep highlighting something, box it when visible with is_target=true; speech must be empty.`;
+Never list objects the user did not ask about. Only return objects the user asks about or that your answer refers to, each with is_target=true and a label of 1-3 words and a note of at most 6 words.
+User request: answer in "speech" (max 2 short sentences, understated British butler tone, say "sir" at most occasionally). If the object asked about is not visible, say so and return an empty objects array. Also fill "track" with a short noun phrase for the object that should stay highlighted on later frames (empty if nothing to track).
+Tracking update: box only the tracked object if visible, speech must be empty, objects empty if it is not visible.`;
 const SCHEMA={type:'object',additionalProperties:false,required:['speech','track','objects'],properties:{
   speech:{type:'string'},track:{type:'string'},
   objects:{type:'array',items:{type:'object',additionalProperties:false,required:['label','note','is_target','x','y','w','h'],properties:{
@@ -141,8 +141,8 @@ async function scan(){
   if(!S.key && S.base.includes('api.openai.com')){status='NO API KEY';return}
   inflight=true; lastScan=performance.now();
   const q=pending; pending=null;
-  status=q?'ANALYZING':'SCANNING';
-  const text=q?`User request: "${q}"`:(track?`Ambient update. Keep highlighting: "${track}". Do not speak.`:'Ambient update. Do not speak.');
+  status=q?'ANALYZING':'TRACKING';
+  const text=q?`User request: "${q}"`:(track?`Tracking update. Highlight only: "${track}". Do not speak.`:'Tracking update. Nothing to track.');
   const t0=performance.now();
   try{
     const headers={'Content-Type':'application/json'}; if(S.key) headers.Authorization='Bearer '+S.key;
@@ -155,7 +155,7 @@ async function scan(){
     lat=Math.round(performance.now()-t0);
     if(q) track=j.track||'';
     if(j.speech) say(j.speech);
-    merge(j.objects||[]);
+    merge(j.objects||[],!!q);
     status=listening?'LISTENING':'ONLINE';
   }catch(e){
     status='ERR: '+String(e.message||e).slice(0,40); lastScan=performance.now()+3000;
@@ -165,17 +165,18 @@ async function scan(){
 }
 function tick(){
   if(!running||inflight) return;
-  if(pending||performance.now()-lastScan>S.interval*1000) scan();
+  if(pending||(track&&performance.now()-lastScan>Math.max(S.interval,3)*1000)) scan();
 }
 const cl=v=>Math.min(1,Math.max(0,+v||0));
-function merge(list){
+function merge(list,isQ){
+  if(isQ) targets.forEach(t=>t.miss=9);
   targets.forEach(t=>t.miss++);
-  list.slice(0,6).forEach(o=>{
+  list.filter(o=>o.is_target).slice(0,4).forEach(o=>{
     const k=(o.label||'').toLowerCase(); if(!k) return;
     let t=targets.find(x=>x.key===k);
     const b={tx:cl(o.x),ty:cl(o.y),tw:cl(o.w),th:cl(o.h)};
     if(!t){t={key:k,x:b.tx,y:b.ty,w:b.tw,h:b.th,alpha:0};targets.push(t);if(o.is_target)beep(880,.09)}
-    Object.assign(t,b,{label:o.label,note:o.note||'',tgt:!!o.is_target,miss:0});
+    Object.assign(t,b,{label:o.label,note:o.note||'',tgt:true,miss:0,stamp:performance.now()});
   });
 }
 
@@ -263,8 +264,8 @@ $('go').onclick=()=>start(false); $('govr').onclick=()=>start(true);
 /* ---------- rendering ---------- */
 function viewports(hb){
   if(!S.vr) return [{x:0,y:0,w:W,h:H,s:0,hb}];
-  const hw=W/2,k=S.scale/100,w=hw*k,h=H*k,y=(H-h)/2;
-  return [{x:hw/2-w/2+S.ipd,y,w,h,s:1,hb:y+h},{x:hw+hw/2-w/2-S.ipd,y,w,h,s:-1,hb:y+h}];
+  const hw=W/2,d=Math.min(hw,H)*S.scale/100,y=(H-d)/2;
+  return [{x:hw/2-d/2+S.ipd,y,w:d,h:d,s:1,hb:y+d,circ:true},{x:hw+hw/2-d/2-S.ipd,y,w:d,h:d,s:-1,hb:y+d,circ:true}];
 }
 function cover(vp){
   const vw=vid.videoWidth||16,vh=vid.videoHeight||9,k=Math.max(vp.w/vw,vp.h/vh),dw=vw*k,dh=vh*k;
@@ -274,6 +275,7 @@ function frame(ts){
   const dt=Math.min(.1,(ts-lastFrame)/1000); lastFrame=ts; time+=dt; fps+=((1/Math.max(dt,.001))-fps)*.05;
   targets.forEach(t=>{
     t.x+=(t.tx-t.x)*.14;t.y+=(t.ty-t.y)*.14;t.w+=(t.tw-t.w)*.14;t.h+=(t.th-t.h)*.14;
+    if(!track&&t.stamp&&performance.now()-t.stamp>12000) t.miss=9;
     t.alpha+=((t.miss<2?1:0)-t.alpha)*.08;
   });
   targets=targets.filter(t=>t.miss<2||t.alpha>.03);
@@ -285,7 +287,7 @@ function frame(ts){
   if(S.vr&&H>W){ctx.fillStyle=C;ctx.font='700 16px Orbitron,monospace';ctx.textAlign='center';ctx.fillText('ROTATE TO LANDSCAPE',W/2,H/2)}
   requestAnimationFrame(frame);
 }
-function glow(c,b){ctx.shadowColor=c;ctx.shadowBlur=b}
+function glow(c,b){if(S.vr)return;ctx.shadowColor=c;ctx.shadowBlur=b*.6}
 function noglow(){ctx.shadowBlur=0}
 function wrap(t,maxW,maxL){
   const w=String(t).split(/\s+/),ls=[];let l='';
@@ -294,7 +296,9 @@ function wrap(t,maxW,maxL){
 }
 function drawEye(vp){
   const u=Math.max(.7,Math.min(vp.w,vp.h)/400), hb=vp.hb;
-  ctx.save(); ctx.beginPath(); ctx.rect(vp.x,vp.y,vp.w,vp.h); ctx.clip();
+  ctx.save(); ctx.beginPath();
+  if(vp.circ) ctx.arc(vp.x+vp.w/2,vp.y+vp.h/2,vp.w/2,0,TAU); else ctx.rect(vp.x,vp.y,vp.w,vp.h);
+  ctx.clip();
   // video + look
   if(vid.videoWidth){const m=cover(vp);ctx.drawImage(vid,m.x,m.y,m.dw,m.dh)}
   ctx.fillStyle='rgba(0,45,65,.28)'; ctx.fillRect(vp.x,vp.y,vp.w,vp.h);
@@ -303,10 +307,18 @@ function drawEye(vp){
   vg.addColorStop(0,'rgba(0,10,20,0)'); vg.addColorStop(1,'rgba(0,8,16,.7)');
   ctx.fillStyle=vg; ctx.fillRect(vp.x,vp.y,vp.w,vp.h);
   const layer=(d,fn)=>{ctx.save();ctx.translate(vp.s*d*2.5*u,0);fn();ctx.restore()};
-  layer(1,()=>frameHud(vp,u,hb));
-  layer(2,()=>reticle(vp,u,hb));
-  layer(3,()=>panels(vp,u,hb));
-  layer(1,()=>bottomHud(vp,u,hb));
+  if(vp.circ){
+    const iv={x:vp.x+.15*vp.w,y:vp.y+.17*vp.h,w:.7*vp.w,h:.52*vp.h,s:vp.s}, ih=iv.y+iv.h;
+    layer(1,()=>ringHud(vp,u));
+    layer(2,()=>reticle(iv,u,ih));
+    layer(3,()=>panels(iv,u,ih,vp));
+    layer(1,()=>ringBottom(vp,u));
+  } else {
+    layer(1,()=>frameHud(vp,u,hb));
+    layer(2,()=>reticle(vp,u,hb));
+    layer(3,()=>panels(vp,u,hb));
+    layer(1,()=>bottomHud(vp,u,hb));
+  }
   ctx.restore();
 }
 function frameHud(vp,u,hb){
@@ -337,6 +349,38 @@ function frameHud(vp,u,hb){
   const top=y0+70*u,bot=y1-110*u,off=(time*14*u)%(10*u);
   for(let y=top+off,i=0;y<bot;y+=10*u,i++){const l=i%3?4*u:9*u;ctx.moveTo(x0+2*u,y);ctx.lineTo(x0+2*u+l,y)}
   ctx.stroke(); ctx.globalAlpha=1;
+}
+function ringHud(vp,u){
+  const cx=vp.x+vp.w/2,cy=vp.y+vp.h/2,R=vp.w/2-5*u;
+  ctx.strokeStyle=C; ctx.lineWidth=2*u; glow(C,6*u);
+  ctx.beginPath();ctx.arc(cx,cy,R,0,TAU);ctx.stroke();
+  ctx.lineWidth=3*u; for(let k=0;k<4;k++){const a=time*.3+k*1.5708;ctx.beginPath();ctx.arc(cx,cy,R-9*u,a,a+.5);ctx.stroke()}
+  noglow(); ctx.lineWidth=1*u; ctx.globalAlpha=.5; ctx.beginPath();
+  for(let i=0;i<72;i++){const a=i/72*TAU,l=i%6?3*u:7*u,r0=R-17*u;ctx.moveTo(cx+Math.cos(a)*r0,cy+Math.sin(a)*r0);ctx.lineTo(cx+Math.cos(a)*(r0-l),cy+Math.sin(a)*(r0-l))}
+  ctx.stroke(); ctx.globalAlpha=1;
+  ctx.textAlign='center'; ctx.fillStyle=C; ctx.font=`700 ${10*u}px Orbitron,monospace`;
+  ctx.fillText('J.A.R.V.I.S.',cx,vp.y+42*u);
+  ctx.font=`600 ${9*u}px Orbitron,monospace`; ctx.fillStyle=status.startsWith('ERR')||status==='NO API KEY'?'#ff6b5e':C;
+  ctx.fillText(status,cx,vp.y+56*u);
+}
+function ringBottom(vp,u){
+  const cx=vp.x+vp.w/2,d=vp.w,hot=speaking||performance.now()<armedUntil,col=hot?G:C;
+  segGauge(cx-.36*d,vp.y+.74*d,16*u,Math.min(1,fps/60),'FPS',u);
+  segGauge(cx+.36*d,vp.y+.74*d,16*u,lat?Math.max(0,1-lat/3000):0,'NET',u);
+  const ry=vp.y+d-34*u;
+  ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1.5*u; ctx.beginPath();ctx.arc(cx,ry,15*u,0,TAU);ctx.stroke();
+  ctx.lineWidth=3*u; for(let k=0;k<3;k++){const a=time*(hot?3:1)+k*2.094;ctx.beginPath();ctx.arc(cx,ry,10*u,a,a+1.1);ctx.stroke()}
+  ctx.globalAlpha=.55+.4*Math.sin(time*(hot?8:2.5)); ctx.beginPath();ctx.arc(cx,ry,4*u,0,TAU);ctx.fill(); ctx.globalAlpha=1;
+  if(logText){
+    ctx.font=`600 ${10*u}px Rajdhani,monospace`; ctx.textAlign='left';
+    const w=.5*d, ls=wrap(logText.slice(0,Math.floor(logShown)),w-12*u,3);
+    if(ls.length){
+      const bh=(ls.length*12+8)*u, bx=cx-w/2, by=vp.y+.71*d;
+      ctx.fillStyle='rgba(0,18,28,.65)'; ctx.fillRect(bx,by,w,bh);
+      ctx.strokeStyle=C; ctx.lineWidth=1*u; ctx.globalAlpha=.6; ctx.strokeRect(bx,by,w,bh); ctx.globalAlpha=1;
+      ctx.fillStyle='#dffcff'; ls.forEach((l,i)=>ctx.fillText(l,bx+6*u,by+(12+i*12)*u-2*u));
+    }
+  }
 }
 function segGauge(cx,cy,r,frac,label,u){
   ctx.lineWidth=2*u; ctx.strokeStyle=C;
@@ -385,8 +429,8 @@ function reticle(vp,u,hb){
     ctx.fillStyle=g; ctx.fillRect(vp.x,y,vp.w,2*u);
   }
 }
-function panels(vp,u,hb){
-  const m=cover(vp),gm=GLmul(),list=targets.filter(t=>t.alpha>.03);
+function panels(vp,u,hb,mvp){
+  const m=cover(mvp||vp),gm=GLmul(),list=targets.filter(t=>t.alpha>.03);
   list.forEach((t,i)=>{
     const col=t.tgt?G:C;
     let cx=m.x+(t.x+t.w/2)*m.dw, cy=m.y+(t.y+t.h/2)*m.dh;
