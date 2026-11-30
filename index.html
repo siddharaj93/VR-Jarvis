@@ -13,7 +13,7 @@
 :root{--c:#3df2ff;--g:#ffc83d;--bg:#02080c}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:#000;color:var(--c);font-family:Rajdhani,"Segoe UI",system-ui,sans-serif;overflow:hidden;touch-action:manipulation}
-canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
 video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
 #boot{position:fixed;inset:0;z-index:10;background:radial-gradient(circle at 50% 25%,#07303c 0%,#02080c 70%);overflow:auto;padding:max(16px,env(safe-area-inset-top)) 16px 24px}
 .card{max-width:460px;margin:0 auto;padding:22px 20px;border:1px solid rgba(61,242,255,.5);background:rgba(2,16,22,.75);
@@ -55,32 +55,31 @@ button.alt{background:var(--g)}
   <label>VR: EYE SPACING SHIFT <span id="ipdv"></span> px</label>
   <input id="ipd" type="range" min="-40" max="40" step="1">
   <label>VR: IMAGE SIZE <span id="scv"></span>%</label>
-  <input id="scale" type="range" min="60" max="120" step="1">
+  <input id="scale" type="range" min="60" max="100" step="1">
   <label>VOICE LANGUAGE (en-IN, en-US, en-GB...)</label>
   <input id="lang" type="text" autocomplete="off">
-  <div class="row"><input id="wake" type="checkbox"><span>Voice needs wake word "Jarvis"</span></div>
   <div class="row"><input id="voice" type="checkbox"><span>Spoken replies</span></div>
   <div class="row"><input id="remember" type="checkbox"><span>Remember key on this device</span></div>
   <div class="btns"><button id="go">INITIALIZE</button><button id="govr" class="alt">VR MODE</button></div>
   <div id="err"></div>
-  <div class="note">Camera and microphone need HTTPS (or localhost). Your key is sent straight from this browser to the API host above; use a restricted key or your own proxy host for anything beyond personal use.</div>
+  <div class="note">Hold the screen (or the HOLD TALK button) while you speak, then let go to send. Camera and microphone need HTTPS (or localhost). Your key is sent straight from this browser to the API host above; use a restricted key or your own proxy host for anything beyond personal use.</div>
 </div></div>
 
 <button id="vrbtn">VR</button>
-<form id="ui"><input id="cmd" placeholder="Ask Jarvis&hellip; (or say &quot;Jarvis, where is my phone?&quot;)" autocomplete="off"><button type="button" id="talk" class="alt">TALK</button><button>SEND</button></form>
+<form id="ui"><input id="cmd" placeholder="Type here, or hold the screen to talk" autocomplete="off"><button type="button" id="talk" class="alt">HOLD TALK</button><button>SEND</button></form>
 
 <script>
 const $=id=>document.getElementById(id);
 const C='#3df2ff', G='#ffc83d', TAU=Math.PI*2;
-const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,wake:true,voice:true,remember:true,ipd:0,scale:100,vr:false,lang:'en-IN'};
+const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,voice:true,remember:true,ipd:0,scale:90,vr:false,lang:'en-IN'};
 try{Object.assign(S,JSON.parse(localStorage.getItem('jarvis-vision')||'{}'))}catch(e){}
-if(S.scale===90) S.scale=100;
+if(S.scale>=100) S.scale=90;
 
 /* ---------- boot form ---------- */
 function fillForm(){
   $('key').value=S.key; $('model').value=S.model; $('base').value=S.base;
   $('interval').value=S.interval; $('ipd').value=S.ipd; $('scale').value=S.scale;
-  $('lang').value=S.lang||'en-IN'; $('wake').checked=S.wake; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
+  $('lang').value=S.lang||'en-IN'; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
 }
 function sliderLabels(){$('ivv').textContent=$('interval').value;$('ipdv').textContent=$('ipd').value;$('scv').textContent=$('scale').value}
 ['interval','ipd','scale'].forEach(i=>$(i).addEventListener('input',sliderLabels));
@@ -89,7 +88,7 @@ function readForm(){
   S.base=($('base').value.replace(/\s/g,'')||'https://api.openai.com').replace(/\/+$/,'');
   if(!/^https?:\/\//i.test(S.base)) S.base='https://'+S.base;
   S.interval=+$('interval').value; S.ipd=+$('ipd').value; S.scale=+$('scale').value;
-  S.lang=$('lang').value.replace(/\s/g,'')||'en-IN'; S.wake=$('wake').checked; S.voice=$('voice').checked; S.remember=$('remember').checked;
+  S.lang=$('lang').value.replace(/\s/g,'')||'en-IN'; S.voice=$('voice').checked; S.remember=$('remember').checked;
 }
 function save(){
   const o=Object.assign({},S); if(!S.remember) o.key='';
@@ -194,7 +193,6 @@ function say(txt){
   u.pitch=.85; u.rate=1.02; speaking=true;
   const done=()=>{if(speaking){speaking=false;quietUntil=performance.now()+300;setTimeout(spawnRec,350)}};
   u.onend=u.onerror=done; setTimeout(done,4000+txt.length*90);
-  try{if(rec&&recRunning)rec.stop()}catch(e){}
   speechSynthesis.speak(u);
 }
 function beep(f,d){
@@ -204,32 +202,29 @@ function beep(f,d){
 }
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let heardText='', heardAt=0, micState='OFF', recWanted=false, recRunning=false, recRetry=0, recTimer=null;
-const WAKE=/\b(?:hey |ok |okay )?(jarvis|jarvas|jarvus|jarvice|jarviz|jervis|gervais|garvis|charvis|harvis|javis|travis|service|jar vis|java is|jar is)\b[,.!?]*/i;
+let holding=false, releasePending=false, holdBase=0, lastLen=0, holdText='', holdTimer=null, holdStamp=0;
+function micLabel(){return holding?'RECORDING':(micState==='LISTENING'?'HOLD TO TALK':micState)}
 function startListening(){
-  if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the TALK button or the text bar.';logShown=0;return}
+  if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the text bar.';logShown=0;return}
   recWanted=true; spawnRec();
 }
 function ensureRec(){ if(SR&&micState!=='MIC DENIED'&&micState!=='NO MIC'){recWanted=true;spawnRec()} }
 function spawnRec(){
-  if(!recWanted||recRunning||speaking||!running) return;
+  if(!recWanted||recRunning||!running) return;
   clearTimeout(recTimer);
   const r=new SR(); rec=r;
-  r.continuous=true; r.interimResults=true; r.maxAlternatives=3; r.lang=S.lang||'en-IN';
-  r.onstart=()=>{recRunning=true;listening=true;micState='LISTENING';recRetry=0};
+  r.continuous=true; r.interimResults=true; r.lang=S.lang||'en-IN';
+  r.onstart=()=>{recRunning=true;listening=true;micState='LISTENING';recRetry=0;lastLen=0;if(holding)holdBase=0};
   r.onresult=e=>{
-    for(let i=e.resultIndex;i<e.results.length;i++){
-      const res=e.results[i]; let txt=(res[0].transcript||'').trim();
-      if(res.isFinal){
-        for(let a=0;a<res.length;a++){ if(WAKE.test(res[a].transcript)){txt=res[a].transcript.trim();break} }
-        heardText=txt; heardAt=performance.now(); heard(txt);
-      } else {
-        heardText=txt+' ...'; heardAt=performance.now();
-        if(S.wake&&!speaking&&WAKE.test(txt)&&performance.now()>=armedUntil){armedUntil=performance.now()+8000;beep(660,.06)}
-      }
-    }
+    lastLen=e.results.length;
+    if(!holding&&!releasePending) return;
+    let buf='',allFinal=true;
+    for(let i=holdBase;i<e.results.length;i++){buf+=' '+e.results[i][0].transcript; if(!e.results[i].isFinal) allFinal=false}
+    holdText=buf.trim(); heardText=holdText+(allFinal?'':' ...'); heardAt=performance.now();
+    if(releasePending&&allFinal&&holdText) sendHold();
   };
   r.onerror=ev=>{
-    if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){recWanted=false;micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the TALK button and text bar.';logShown=0}
+    if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){recWanted=false;micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the text bar.';logShown=0}
     else if(ev.error==='audio-capture'){recWanted=false;micState='NO MIC';logText='No microphone found. Use the text bar.';logShown=0}
     else if(ev.error==='network'){micState='MIC NET ERR'}
   };
@@ -240,14 +235,27 @@ function spawnRec(){
   };
   try{r.start()}catch(e){recRunning=false}
 }
-function heard(txt){
-  if(!txt||speaking||performance.now()<quietUntil) return;
-  const armed=performance.now()<armedUntil, m=WAKE.test(txt);
-  if(S.wake&&!armed&&!m) return;
-  const cmd=txt.replace(WAKE,'').replace(/^[\s,.]+/,'').trim();
-  armedUntil=0;
-  if(!cmd){say('Yes, sir?');armedUntil=performance.now()+9000;return}
-  command(cmd);
+function pressStart(){
+  if(!running) return;
+  if(!SR){logText='Voice recognition is not supported in this browser. Type in the text bar.';logShown=0;return}
+  if(speaking||(window.speechSynthesis&&speechSynthesis.speaking)){try{speechSynthesis.cancel()}catch(e){} speaking=false}
+  holding=true; releasePending=false; clearTimeout(holdTimer); holdText=''; holdBase=lastLen; holdStamp=performance.now();
+  status='LISTENING'; beep(660,.05); try{navigator.vibrate&&navigator.vibrate(25)}catch(e){}
+  ensureRec();
+}
+function pressEnd(){
+  if(!holding) return;
+  holding=false; beep(440,.05); try{navigator.vibrate&&navigator.vibrate(15)}catch(e){}
+  if(performance.now()-holdStamp<250){status='ONLINE';return}
+  releasePending=true; status='SENDING';
+  clearTimeout(holdTimer); holdTimer=setTimeout(sendHold,900);
+}
+function sendHold(){
+  if(!releasePending) return;
+  releasePending=false; clearTimeout(holdTimer);
+  const t=holdText.replace(/\s+/g,' ').trim(); holdText='';
+  if(!t){status='ONLINE';logText='I did not catch that.';logShown=0;return}
+  command(t);
 }
 function heardLine(cx,y,u,maxW){
   if(performance.now()-heardAt>5000||!heardText) return;
@@ -274,13 +282,13 @@ function setVR(v){
   S.vr=v; save(); $('ui').style.display=v?'none':'flex'; $('vrbtn').textContent=v?'EXIT VR':'VR';
   if(v) enterFS(); else try{document.fullscreenElement&&document.exitFullscreen()}catch(e){}
 }
-$('talk').onclick=()=>{armedUntil=performance.now()+9000;beep(660,.06);ensureRec();heardText='';logText='Listening...';logShown=0};
 $('vrbtn').onclick=()=>setVR(!S.vr);
-cv.addEventListener('pointerup',()=>{
-  const n=performance.now();
-  if(n-lastTap<350){setVR(!S.vr)} else {armedUntil=n+8000;beep(660,.06);ensureRec()}
-  lastTap=n;
-});
+cv.addEventListener('pointerdown',e=>{try{cv.setPointerCapture(e.pointerId)}catch(_){}pressStart()});
+['pointerup','pointercancel'].forEach(ev=>cv.addEventListener(ev,pressEnd));
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+$('talk').addEventListener('pointerdown',e=>{e.preventDefault();pressStart()});
+['pointerup','pointercancel','pointerleave'].forEach(ev=>$('talk').addEventListener(ev,pressEnd));
+$('talk').addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ---------- start ---------- */
 async function start(vr){
@@ -297,7 +305,7 @@ async function start(vr){
   document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&running){try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}});
   startListening(); status='ONLINE';
   setInterval(tick,300); requestAnimationFrame(frame);
-  say('Systems online. Visual interface active.');
+  say('Systems online. Hold the screen to talk.');
 }
 $('go').onclick=()=>start(false); $('govr').onclick=()=>start(true);
 
@@ -380,8 +388,8 @@ function frameHud(vp,u,hb){
   ctx.fillText(`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,x0+8*u,y0+40*u);
   ctx.fillStyle=status.startsWith('ERR')||status==='NO API KEY'?'#ff6b5e':C;
   ctx.fillText(status,x0+8*u,y0+54*u);
-  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(performance.now()<armedUntil?G:C);
-  ctx.fillText('MIC '+(performance.now()<armedUntil?'ARMED':micState),x0+8*u,y0+66*u);
+  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(holding?G:C);
+  ctx.fillText('MIC '+micLabel(),x0+8*u,y0+66*u);
   heardLine(vp.x+vp.w/2,y0+34*u,u,vp.w-40*u);
   ctx.fillStyle=C; ctx.textAlign='right';
   ctx.fillText(`LAT ${lat||'--'} MS`,x1-8*u,y0+40*u);
@@ -405,13 +413,12 @@ function ringHud(vp,u,vis){
   ctx.fillText('J.A.R.V.I.S.',cx,vis.top+42*u);
   ctx.font=`600 ${9*u}px Orbitron,monospace`; ctx.fillStyle=status.startsWith('ERR')||status==='NO API KEY'?'#ff6b5e':C;
   ctx.fillText(status,cx,vis.top+56*u);
-  const armed=performance.now()<armedUntil;
-  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(armed?G:C);
-  ctx.fillText('MIC '+(armed?'ARMED':micState),cx,vis.top+68*u);
+  ctx.fillStyle=/DENIED|NO MIC|ERR|NO VOICE/.test(micState)?'#ff6b5e':(holding?G:C);
+  ctx.fillText('MIC '+micLabel(),cx,vis.top+68*u);
   heardLine(cx,vis.top+80*u,u,vp.w*.6);
 }
 function ringBottom(vp,u,vis){
-  const cx=vp.x+vp.w/2,d=vp.w,hot=speaking||performance.now()<armedUntil,col=hot?G:C;
+  const cx=vp.x+vp.w/2,d=vp.w,hot=speaking||holding,col=hot?G:C;
   segGauge(cx-.36*d,vp.y+.74*d,16*u,Math.min(1,fps/60),'FPS',u);
   segGauge(cx+.36*d,vp.y+.74*d,16*u,lat?Math.max(0,1-lat/3000):0,'NET',u);
   const ry=vis.bot-30*u;
@@ -443,7 +450,7 @@ function bottomHud(vp,u,hb){
   segGauge(x0+36*u,y1-34*u,20*u,Math.min(1,fps/60),'FPS',u);
   segGauge(x1-36*u,y1-34*u,20*u,lat?Math.max(0,1-lat/3000):0,'NET',u);
   // reactor
-  const cx=vp.x+vp.w/2,cy=y1-22*u,hot=speaking||performance.now()<armedUntil,col=hot?G:C,gm=GLmul();
+  const cx=vp.x+vp.w/2,cy=y1-22*u,hot=speaking||holding,col=hot?G:C,gm=GLmul();
   ctx.strokeStyle=col; ctx.fillStyle=col; glow(col,10*u*gm);
   ctx.lineWidth=1.5*u; ctx.beginPath();ctx.arc(cx,cy,17*u,0,TAU);ctx.stroke();
   ctx.lineWidth=3*u; for(let k=0;k<3;k++){const a=time*(hot?3:1)+k*2.094;ctx.beginPath();ctx.arc(cx,cy,12*u,a,a+1.1);ctx.stroke()}
