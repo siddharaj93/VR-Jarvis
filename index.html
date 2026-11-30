@@ -157,7 +157,9 @@ async function scan(){
     const j=JSON.parse(extract(await res.json()));
     lat=Math.round(performance.now()-t0);
     if(q) track=j.track||'';
-    if(j.speech) say(j.speech);
+    const hit=(j.objects||[]).some(o=>o.is_target);
+    const sp=j.speech||(q?(hit?'There you are.':'I do not see that.'):'');
+    if(sp) say(sp);
     merge(j.objects||[],!!q);
     status=listening?'LISTENING':'ONLINE';
   }catch(e){
@@ -191,7 +193,7 @@ function say(txt){
   const u=new SpeechSynthesisUtterance(txt), vs=speechSynthesis.getVoices();
   u.voice=vs.find(v=>/en-GB/i.test(v.lang)&&/daniel|arthur|oliver|male/i.test(v.name))||vs.find(v=>/en-GB/i.test(v.lang))||null;
   u.pitch=.85; u.rate=1.02; speaking=true;
-  const done=()=>{if(speaking){speaking=false;quietUntil=performance.now()+300;setTimeout(spawnRec,350)}};
+  const done=()=>{if(speaking){speaking=false;quietUntil=performance.now()+300}};
   u.onend=u.onerror=done; setTimeout(done,4000+txt.length*90);
   speechSynthesis.speak(u);
 }
@@ -201,60 +203,67 @@ function beep(f,d){
     g.gain.value=.05;o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+d)}catch(e){}
 }
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-let heardText='', heardAt=0, micState='OFF', recWanted=false, recRunning=false, recRetry=0, recTimer=null;
-let holding=false, releasePending=false, holdBase=0, lastLen=0, holdText='', holdTimer=null, holdStamp=0;
-function micLabel(){return holding?'RECORDING':(micState==='LISTENING'?'HOLD TO TALK':micState)}
-function startListening(){
-  if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the text bar.';logShown=0;return}
-  recWanted=true; spawnRec();
+let heardText='', heardAt=0, micState='READY', recRunning=false, sess=0, restarts=0;
+let holding=false, releasePending=false, holdText='', holdCarry='', holdTimer=null, holdStamp=0;
+function micLabel(){
+  if(holding) return recRunning?'SPEAK NOW':'STARTING MIC';
+  if(releasePending) return 'SENDING';
+  return micState==='READY'?'HOLD TO TALK':micState;
 }
-function ensureRec(){ if(SR&&micState!=='MIC DENIED'&&micState!=='NO MIC'){recWanted=true;spawnRec()} }
-function spawnRec(){
-  if(!recWanted||recRunning||!running) return;
-  clearTimeout(recTimer);
-  const r=new SR(); rec=r;
-  r.continuous=true; r.interimResults=true; r.lang=S.lang||'en-IN';
-  r.onstart=()=>{recRunning=true;listening=true;micState='LISTENING';recRetry=0;lastLen=0;if(holding)holdBase=0};
+function warmMic(){
+  if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the text bar.';logShown=0;return}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return;
+  navigator.mediaDevices.getUserMedia({audio:true}).then(m=>m.getTracks().forEach(t=>t.stop())).catch(()=>{micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the text bar.';logShown=0});
+}
+function startSession(){
+  const id=++sess, r=new SR(); rec=r;
+  r.continuous=true; r.interimResults=true; r.maxAlternatives=1; r.lang=S.lang||'en-IN';
+  r.onstart=()=>{if(id!==sess)return;recRunning=true;listening=true;if(holding)beep(880,.05)};
   r.onresult=e=>{
-    lastLen=e.results.length;
-    if(!holding&&!releasePending) return;
-    let buf='',allFinal=true;
-    for(let i=holdBase;i<e.results.length;i++){buf+=' '+e.results[i][0].transcript; if(!e.results[i].isFinal) allFinal=false}
-    holdText=buf.trim(); heardText=holdText+(allFinal?'':' ...'); heardAt=performance.now();
-    if(releasePending&&allFinal&&holdText) sendHold();
+    if(id!==sess) return;
+    let buf='';
+    for(let i=0;i<e.results.length;i++) buf+=' '+e.results[i][0].transcript;
+    holdText=(holdCarry+' '+buf).trim(); heardText=holdText; heardAt=performance.now(); restarts=0;
   };
   r.onerror=ev=>{
-    if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){recWanted=false;micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the text bar.';logShown=0}
-    else if(ev.error==='audio-capture'){recWanted=false;micState='NO MIC';logText='No microphone found. Use the text bar.';logShown=0}
-    else if(ev.error==='network'){micState='MIC NET ERR'}
+    if(id!==sess) return;
+    if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){micState='MIC DENIED';holding=false;logText='Microphone blocked. Allow it in the site settings, or use the text bar.';logShown=0}
+    else if(ev.error==='audio-capture'){micState='NO MIC';holding=false;logText='No microphone found. Use the text bar.';logShown=0}
+    else if(ev.error==='network'){micState='MIC NET ERR';holding=false;logText='Speech service unreachable. Check your connection or use the text bar.';logShown=0}
   };
   r.onend=()=>{
+    if(id!==sess) return;
     recRunning=false; listening=false;
-    if(micState==='LISTENING') micState='RESTART';
-    if(recWanted){recRetry++;recTimer=setTimeout(spawnRec,Math.min(4000,250*recRetry))}
+    if(holding&&micState==='READY'&&restarts<6){restarts++;holdCarry=holdText;startSession();return}
+    if(releasePending) sendHold();
   };
   try{r.start()}catch(e){recRunning=false}
 }
 function pressStart(){
   if(!running) return;
   if(!SR){logText='Voice recognition is not supported in this browser. Type in the text bar.';logShown=0;return}
+  if(micState==='MIC NET ERR') micState='READY';
+  if(releasePending) sendHold();
   if(speaking||(window.speechSynthesis&&speechSynthesis.speaking)){try{speechSynthesis.cancel()}catch(e){} speaking=false}
-  holding=true; releasePending=false; clearTimeout(holdTimer); holdText=''; holdBase=lastLen; holdStamp=performance.now();
+  clearTimeout(holdTimer); sess++; try{rec&&rec.abort()}catch(e){}
+  holding=true; releasePending=false; holdText=''; holdCarry=''; restarts=0; holdStamp=performance.now(); recRunning=false;
   status='LISTENING'; beep(660,.05); try{navigator.vibrate&&navigator.vibrate(25)}catch(e){}
-  ensureRec();
+  startSession();
 }
 function pressEnd(){
   if(!holding) return;
   holding=false; beep(440,.05); try{navigator.vibrate&&navigator.vibrate(15)}catch(e){}
-  if(performance.now()-holdStamp<250){status='ONLINE';return}
+  if(performance.now()-holdStamp<250){sess++;try{rec&&rec.abort()}catch(e){}recRunning=false;status='ONLINE';return}
   releasePending=true; status='SENDING';
-  clearTimeout(holdTimer); holdTimer=setTimeout(sendHold,900);
+  try{rec&&rec.stop()}catch(e){}
+  clearTimeout(holdTimer); holdTimer=setTimeout(sendHold,2500);
 }
 function sendHold(){
   if(!releasePending) return;
   releasePending=false; clearTimeout(holdTimer);
-  const t=holdText.replace(/\s+/g,' ').trim(); holdText='';
-  if(!t){status='ONLINE';logText='I did not catch that.';logShown=0;return}
+  sess++; try{rec&&rec.abort()}catch(e){} recRunning=false; listening=false;
+  const t=holdText.replace(/\s+/g,' ').trim(); holdText=''; holdCarry='';
+  if(!t){status='ONLINE';logText='I did not catch that. Wait for the tone, then speak.';logShown=0;return}
   command(t);
 }
 function heardLine(cx,y,u,maxW){
@@ -265,7 +274,7 @@ function heardLine(cx,y,u,maxW){
 }
 function command(cmd){
   const l=cmd.toLowerCase();
-  if(/^(clear|reset|stop|cancel|never ?mind)\b/.test(l)){track='';targets=[];say('Cleared.');return}
+  if(/^(clear|reset|stop|cancel|never ?mind)( that| it| all| everything| highlights?| the highlights?)?[.!]?$/.test(l)){track='';targets=[];say('Cleared.');return}
   if(/\b(exit|disable|turn off|leave) (vr|v r|virtual)/.test(l)){setVR(false);say('Leaving VR mode.');return}
   if(/\b(enter|enable|turn on|start) (vr|v r|virtual)/.test(l)){setVR(true);say('VR mode engaged.');return}
   pending=cmd; status='ANALYZING'; logText='› '+cmd; logShown=0;
@@ -303,7 +312,7 @@ async function start(vr){
   running=true; setVR(vr);
   try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
   document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&running){try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}});
-  startListening(); status='ONLINE';
+  warmMic(); status='ONLINE';
   setInterval(tick,300); requestAnimationFrame(frame);
   say('Systems online. Hold the screen to talk.');
 }
@@ -327,7 +336,7 @@ function frame(ts){
     t.alpha+=((t.miss<2?1:0)-t.alpha)*.08;
   });
   targets=targets.filter(t=>t.miss<2||t.alpha>.03);
-  logShown+=dt*45;
+  logShown+=dt*70;
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
   const pad=S.vr?0:56;
