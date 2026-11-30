@@ -101,7 +101,7 @@ const cv=$('c'), ctx=cv.getContext('2d'), vid=$('v');
 let W=0,H=0,dpr=1, running=false, inflight=false, lastScan=0, pending=null, track='';
 let status='STANDBY', lat=0, fps=60, lastFrame=performance.now(), time=0, idc=0;
 let targets=[], logText='', logShown=0, speaking=false, quietUntil=0, armedUntil=0, listening=false;
-let stream=null, rec=null, wakeLock=null, lastTap=0, audioCtx=null;
+let hlUntil=0, stream=null, rec=null, wakeLock=null, lastTap=0, audioCtx=null;
 const GLmul=()=>S.vr?0.45:1;
 
 function resize(){
@@ -156,11 +156,11 @@ async function scan(){
     if(!res.ok){let m=res.status;try{m=(await res.json()).error.message}catch(e){}throw new Error(m)}
     const j=JSON.parse(extract(await res.json()));
     lat=Math.round(performance.now()-t0);
-    if(q) track=j.track||'';
+    if(q){track=j.track||'';hlUntil=performance.now()+10000}
     const hit=(j.objects||[]).some(o=>o.is_target);
     const sp=j.speech||(q?(hit?'There you are.':'I do not see that.'):'');
     if(sp) say(sp);
-    merge(j.objects||[],!!q);
+    if(q||performance.now()<hlUntil) merge(j.objects||[],!!q);
     status=listening?'LISTENING':'ONLINE';
   }catch(e){
     status='ERR: '+String(e.message||e).replace(/^Failed to execute 'fetch' on 'Window': /,'').slice(0,70); lastScan=performance.now()+3000;
@@ -170,19 +170,24 @@ async function scan(){
 }
 function tick(){
   if(!running||inflight) return;
-  if(pending||(track&&performance.now()-lastScan>Math.max(S.interval,3)*1000)) scan();
+  if(pending||(track&&performance.now()<hlUntil&&performance.now()-lastScan>Math.max(S.interval,2)*1000)) scan();
 }
 const cl=v=>Math.min(1,Math.max(0,+v||0));
 function merge(list,isQ){
-  if(isQ) targets.forEach(t=>t.miss=9);
-  targets.forEach(t=>t.miss++);
+  const used=new Set();
   list.filter(o=>o.is_target).slice(0,4).forEach(o=>{
     const k=(o.label||'').toLowerCase(); if(!k) return;
-    let t=targets.find(x=>x.key===k);
     const b={tx:cl(o.x),ty:cl(o.y),tw:cl(o.w),th:cl(o.h)};
-    if(!t){t={key:k,x:b.tx,y:b.ty,w:b.tw,h:b.th,alpha:0};targets.push(t);if(o.is_target)beep(880,.09)}
-    Object.assign(t,b,{label:o.label,note:o.note||'',tgt:true,miss:0,stamp:performance.now()});
+    let t=targets.find(x=>x.key===k&&!used.has(x));
+    if(!t&&!isQ){
+      let best=.35;
+      targets.forEach(x=>{ if(used.has(x)) return;
+        const d=Math.hypot(x.tx+x.tw/2-(b.tx+b.tw/2),x.ty+x.th/2-(b.ty+b.th/2)); if(d<best){best=d;t=x} });
+    }
+    if(!t){t={key:k,x:b.tx,y:b.ty,w:b.tw,h:b.th,alpha:0};targets.push(t);beep(880,.09)}
+    used.add(t); Object.assign(t,b,{key:k,label:o.label,note:o.note||'',tgt:true,miss:0});
   });
+  targets=targets.filter(t=>used.has(t));
 }
 
 /* ---------- voice ---------- */
@@ -274,7 +279,7 @@ function heardLine(cx,y,u,maxW){
 }
 function command(cmd){
   const l=cmd.toLowerCase();
-  if(/^(clear|reset|stop|cancel|never ?mind)( that| it| all| everything| highlights?| the highlights?)?[.!]?$/.test(l)){track='';targets=[];say('Cleared.');return}
+  if(/^(clear|reset|stop|cancel|never ?mind)( that| it| all| everything| highlights?| the highlights?)?[.!]?$/.test(l)){track='';targets=[];hlUntil=0;say('Cleared.');return}
   if(/\b(exit|disable|turn off|leave) (vr|v r|virtual)/.test(l)){setVR(false);say('Leaving VR mode.');return}
   if(/\b(enter|enable|turn on|start) (vr|v r|virtual)/.test(l)){setVR(true);say('VR mode engaged.');return}
   pending=cmd; status='ANALYZING'; logText='› '+cmd; logShown=0;
@@ -330,9 +335,9 @@ function cover(vp){
 }
 function frame(ts){
   const dt=Math.min(.1,(ts-lastFrame)/1000); lastFrame=ts; time+=dt; fps+=((1/Math.max(dt,.001))-fps)*.05;
+  if(performance.now()>hlUntil&&(track||targets.length)){track='';targets.forEach(t=>t.miss=9)}
   targets.forEach(t=>{
     t.x+=(t.tx-t.x)*.14;t.y+=(t.ty-t.y)*.14;t.w+=(t.tw-t.w)*.14;t.h+=(t.th-t.h)*.14;
-    if(!track&&t.stamp&&performance.now()-t.stamp>12000) t.miss=9;
     t.alpha+=((t.miss<2?1:0)-t.alpha)*.08;
   });
   targets=targets.filter(t=>t.miss<2||t.alpha>.03);
