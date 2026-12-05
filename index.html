@@ -66,6 +66,8 @@ button.alt{background:var(--g)}
   <input id="scale" type="range" min="60" max="100" step="1">
   <label>VR: MENU SPEED <span id="sensv"></span>%</label>
   <input id="sens" type="range" min="50" max="250" step="5">
+  <label>VOICE ENGINE</label>
+  <select id="engine"><option value="auto">Auto (browser voice; OpenAI voice on the Raspberry Pi)</option><option value="openai">OpenAI voice (recognition and speech)</option><option value="browser">Browser voice</option></select>
   <label>VOICE LANGUAGE (en-IN, en-US, en-GB...)</label>
   <input id="lang" type="text" autocomplete="off">
   <div class="row"><input id="web" type="checkbox"><span>Web search for current info</span></div>
@@ -84,7 +86,7 @@ button.alt{background:var(--g)}
 const $=id=>document.getElementById(id);
 const C='#3df2ff', G='#ffc83d', TAU=Math.PI*2, RAD=Math.PI/180;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,voice:true,remember:true,ipd:0,scale:90,vr:false,lang:'en-IN',web:true,det:true,sens:100,lens:'round',tf:1,proxy:''};
+const S={key:'',model:'gpt-4.1-mini',base:'https://api.openai.com',interval:2.5,voice:true,remember:true,ipd:0,scale:90,vr:false,lang:'en-IN',web:true,det:true,sens:100,lens:'round',tf:1,proxy:'',engine:'auto',dz:1.5,sz:.8};
 try{Object.assign(S,JSON.parse(localStorage.getItem('jarvis-vision')||'{}'))}catch(e){}
 if(S.scale>=100) S.scale=90;
 if(S.lens!=='rect') S.lens='round';
@@ -94,7 +96,7 @@ function sliderLabels(){$('sensv').textContent=$('sens').value;$('ivv').textCont
 function fillForm(){
   $('key').value=S.key; $('model').value=S.model; $('base').value=S.base;
   $('interval').value=S.interval; $('ipd').value=S.ipd; $('scale').value=S.scale; $('sens').value=S.sens; $('lens').value=S.lens;
-  $('proxy').value=S.proxy||''; $('lang').value=S.lang||'en-IN'; $('web').checked=S.web; $('det').checked=S.det; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
+  $('proxy').value=S.proxy||''; $('engine').value=S.engine||'auto'; $('lang').value=S.lang||'en-IN'; $('web').checked=S.web; $('det').checked=S.det; $('voice').checked=S.voice; $('remember').checked=S.remember; sliderLabels();
 }
 ['interval','ipd','scale','sens'].forEach(i=>$(i).addEventListener('input',sliderLabels));
 function readForm(){
@@ -102,7 +104,7 @@ function readForm(){
   S.base=($('base').value.replace(/\s/g,'')||'https://api.openai.com').replace(/\/+$/,'');
   if(!/^https?:\/\//i.test(S.base)) S.base='https://'+S.base;
   S.interval=+$('interval').value; S.ipd=+$('ipd').value; S.scale=+$('scale').value; S.sens=+$('sens').value; S.lens=$('lens').value;
-  S.proxy=$('proxy').value.replace(/\s/g,'').replace(/\/+$/,''); if(S.proxy&&!/^https?:\/\//i.test(S.proxy)) S.proxy='https://'+S.proxy;
+  S.engine=$('engine').value; S.proxy=$('proxy').value.replace(/\s/g,'').replace(/\/+$/,''); if(S.proxy&&!/^https?:\/\//i.test(S.proxy)) S.proxy='https://'+S.proxy;
   S.lang=$('lang').value.replace(/\s/g,'')||'en-IN'; S.web=$('web').checked; S.det=$('det').checked; S.voice=$('voice').checked; S.remember=$('remember').checked;
 }
 function save(){
@@ -121,9 +123,28 @@ let speaking=false, stream=null, rec=null, wakeLock=null, audioCtx=null, vrHinte
 let ori={ok:false,h:0,p:0,h0:0,p0:0,need:true}, viewAz=0, viewEl=0, tAz=0, tEl=0, pageIdx=0, mouseN={x:.5,y:.5};
 let hits=[], hover=null, vpRef={cx:0,cy:0,w:1,h:1,u:1}, downId=null, downT=0, downActive=false, swipe={x:0,y:0,done:false};
 const GLmul=()=>S.vr?0.45:1;
+let PI={ok:false,tok:'',key:'',imu:'none',button:false,size:[1280,720]}, dskOn=false, dskNote='', dskNoteAt=0, dskSent={x:-1,y:-1,t:0}, dskBusy=false, micStream=null, mrec=null, mchunks=[], curAudio=null;
+const piQ=()=>'t='+encodeURIComponent(PI.tok);
+const PERF=()=>PI.ok||/[?&]lite=1/.test(location.search);
+const openaiVoice=()=>S.engine==='openai'||(S.engine==='auto'&&PI.ok);
+const dsk=document.createElement('img'); dsk.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0'; document.body.appendChild(dsk);
 
+function onPiMsg(m){
+  if(m.o){ori.h=m.o[0]*RAD;ori.p=m.o[1]*RAD;ori.ok=true;if(ori.need)recenter(true)}
+  if(m.b!==undefined&&running){ if(m.b) inputDown({clientX:W/2,clientY:H/2}); else inputUp() }
+}
+async function detectPi(){
+  try{
+    const t=new URLSearchParams(location.search).get('t'); if(!t) return;
+    const r=await fetch('/status?t='+encodeURIComponent(t)); if(!r.ok) return;
+    const j=await r.json(); if(j.jarvis!=='pi') return;
+    PI={ok:true,tok:t,key:j.key||'',imu:j.imu,button:!!j.button,size:j.size||[1280,720]};
+    const es=new EventSource('/events?t='+encodeURIComponent(t)); es.onmessage=e=>{try{onPiMsg(JSON.parse(e.data))}catch(_){}};
+    resize();
+  }catch(e){}
+}
 function resize(){
-  dpr=Math.min(window.devicePixelRatio||1,1.5); W=innerWidth; H=innerHeight;
+  dpr=PERF()?1:Math.min(window.devicePixelRatio||1,1.5); W=innerWidth; H=innerHeight;
   cv.width=cv2.width=W*dpr; cv.height=cv2.height=H*dpr;
 }
 addEventListener('resize',resize); resize();
@@ -243,8 +264,10 @@ function merge(list,isQ){
 /* ---------- speech out ---------- */
 let sayTok=0;
 function say(txt){
-  logText=txt; logShown=0; logScroll=0; logUser=false; logSpeed=(S.voice&&window.speechSynthesis)?16:45;
-  if(!S.voice||!window.speechSynthesis) return;
+  logText=txt; logShown=0; logScroll=0; logUser=false; logSpeed=(S.voice&&(window.speechSynthesis||openaiVoice()))?16:45;
+  if(!S.voice) return;
+  if(openaiVoice()){stopAudio();speakOpenAI(txt,sayTok);return}
+  if(!window.speechSynthesis) return;
   const tok=++sayTok;
   try{speechSynthesis.cancel()}catch(e){}
   const vs=speechSynthesis.getVoices();
@@ -266,18 +289,42 @@ function beep(f,d){
     const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=f;o.type='sine';
     g.gain.value=.05;o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+d)}catch(e){}
 }
-function stopAndClear(){try{window.speechSynthesis&&speechSynthesis.cancel()}catch(e){}speaking=false;logText='';logUser=false}
+function stopAudio(){sayTok++;try{if(curAudio){curAudio.pause();curAudio=null}}catch(e){}}
+function stopAndClear(){stopAudio();try{window.speechSynthesis&&speechSynthesis.cancel()}catch(e){}speaking=false;logText='';logUser=false}
+async function ttsFetch(t){
+  for(const m of [['gpt-4o-mini-tts','onyx'],['tts-1','onyx']]){
+    const headers={'Content-Type':'application/json'}; if(S.key) headers.Authorization='Bearer '+S.key;
+    const r=await fetch(S.base+'/v1/audio/speech',{method:'POST',headers,body:JSON.stringify({model:m[0],voice:m[1],input:t,response_format:'mp3',instructions:'Calm, dry-witted British butler.'})});
+    if(r.ok) return URL.createObjectURL(await r.blob());
+    if(r.status!==400&&r.status!==404) throw new Error('tts '+r.status);
+  }
+  throw new Error('tts unavailable');
+}
+async function speakOpenAI(txt,tok){
+  const parts=[]; let cur='';
+  (txt.match(/[^.!?\n]+[.!?]*\s*/g)||[txt]).forEach(x=>{ if((cur+x).length>220&&cur){parts.push(cur);cur=x}else cur+=x });
+  if(cur.trim()) parts.push(cur);
+  speaking=true;
+  const jobs=parts.map(t=>ttsFetch(t).catch(()=>null));
+  for(const j of jobs){
+    const url=await j; if(tok!==sayTok) return; if(!url) continue;
+    await new Promise(res=>{const a=new Audio(url);curAudio=a;a.onended=a.onerror=res;a.play().catch(res)});
+    URL.revokeObjectURL(url); if(tok!==sayTok) return;
+  }
+  if(tok===sayTok) speaking=false;
+}
 
 /* ---------- speech in: hold to talk ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let heardText='', heardAt=0, micState='READY', recRunning=false, sess=0, restarts=0;
 let holding=false, releasePending=false, holdText='', holdCarry='', holdTimer=null, holdStamp=0;
 function micLabel(){
-  if(holding) return recRunning?'SPEAK NOW':'STARTING MIC';
+  if(holding) return (recRunning||(mrec&&mrec.state==='recording'))?'SPEAK NOW':'STARTING MIC';
   if(releasePending) return 'SENDING';
   return micState==='READY'?'HOLD TO TALK':micState;
 }
 function warmMic(){
+  if(openaiVoice()){ if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia) navigator.mediaDevices.getUserMedia({audio:true}).then(m=>{micStream=m}).catch(()=>{micState='MIC DENIED';logText='Microphone blocked or missing.';logShown=0}); return }
   if(!SR){micState='NO VOICE';logText='Voice recognition is not supported in this browser. Use the text bar.';logShown=0;return}
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return;
   navigator.mediaDevices.getUserMedia({audio:true}).then(m=>m.getTracks().forEach(t=>t.stop())).catch(()=>{micState='MIC DENIED';logText='Microphone blocked. Allow it in the site settings, or use the text bar.';logShown=0});
@@ -306,8 +353,40 @@ function startSession(){
   };
   try{r.start()}catch(e){recRunning=false}
 }
+async function recStart(){
+  if(releasePending) {}
+  stopAudio(); speaking=false; holding=true; releasePending=false; holdStamp=performance.now(); status='LISTENING'; micState='READY'; beep(660,.05);
+  try{
+    if(!micStream||!micStream.getAudioTracks().some(t=>t.readyState==='live')) micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(!holding) return;
+    mchunks=[]; mrec=new MediaRecorder(micStream); const r=mrec;
+    r.ondataavailable=e=>{if(e.data&&e.data.size) mchunks.push(e.data)};
+    r.onstop=()=>{ if(r._discard) return; const blob=new Blob(mchunks,{type:r.mimeType||'audio/webm'}); transcribe(blob) };
+    r.start(250);
+  }catch(e){micState='MIC DENIED';holding=false;status='ONLINE';logText='Microphone unavailable: '+(e.message||e);logShown=0}
+}
+function recEnd(){
+  if(!holding) return; holding=false; beep(440,.05);
+  const short=performance.now()-holdStamp<350;
+  if(mrec&&mrec.state!=='inactive'){ if(short) mrec._discard=true; try{mrec.stop()}catch(e){} }
+  if(short){status='ONLINE';return}
+  status='SENDING'; releasePending=true;
+}
+async function transcribe(blob){
+  try{
+    const fd=new FormData(); fd.append('file',blob,'speech.webm'); fd.append('model','gpt-4o-mini-transcribe'); fd.append('language',(S.lang||'en').slice(0,2).toLowerCase());
+    const headers={}; if(S.key) headers.Authorization='Bearer '+S.key;
+    let r=await fetch(S.base+'/v1/audio/transcriptions',{method:'POST',headers,body:fd});
+    if(!r.ok&&(r.status===400||r.status===404)){fd.set('model','whisper-1');r=await fetch(S.base+'/v1/audio/transcriptions',{method:'POST',headers,body:fd})}
+    if(!r.ok) throw new Error('speech '+r.status);
+    const t=((await r.json()).text||'').replace(/\s+/g,' ').trim(); releasePending=false;
+    if(!t){status='ONLINE';logText='I did not catch that. Wait for the tone, then speak.';logShown=0;return}
+    heardText=t; heardAt=performance.now(); command(t);
+  }catch(e){releasePending=false;status='ERR: '+String(e.message||e).slice(0,50);logText='Speech recognition failed: '+(e.message||e);logShown=0}
+}
 function pressStart(){
   if(!running) return;
+  if(openaiVoice()&&window.MediaRecorder){recStart();return}
   if(!SR){logText='Voice recognition is not supported in this browser. Type in the text bar.';logShown=0;return}
   if(micState==='MIC NET ERR') micState='READY';
   if(releasePending) sendHold();
@@ -318,6 +397,7 @@ function pressStart(){
   startSession();
 }
 function pressEnd(){
+  if(openaiVoice()&&window.MediaRecorder){recEnd();return}
   if(!holding) return;
   holding=false; beep(440,.05); try{navigator.vibrate&&navigator.vibrate(15)}catch(e){}
   if(performance.now()-holdStamp<250){sess++;try{rec&&rec.abort()}catch(e){}recRunning=false;status='ONLINE';return}
@@ -326,6 +406,7 @@ function pressEnd(){
   clearTimeout(holdTimer); holdTimer=setTimeout(sendHold,2500);
 }
 function abortHold(){
+  if(openaiVoice()&&window.MediaRecorder){holding=false;releasePending=false;if(mrec){mrec._discard=true;try{mrec.stop()}catch(e){}}status='ONLINE';return}
   holding=false; releasePending=false; clearTimeout(holdTimer); sess++; try{rec&&rec.abort()}catch(e){} recRunning=false; status='ONLINE';
 }
 function sendHold(){
@@ -345,7 +426,7 @@ function heardLine(cx,y,u,maxW){
 
 /* ---------- in-VR apps ---------- */
 const PHONE_APPS={gmail:['Gmail','https://mail.google.com/'],wikipedia:['Wikipedia','https://en.wikipedia.org/']};
-const APP_NAME={youtube:'YOUTUBE',browser:'AI SEARCH',maps:'MAPS',site:'WEB'};
+const APP_NAME={youtube:'YOUTUBE',browser:'AI SEARCH',maps:'MAPS',site:'WEB',desktop:'PI DESKTOP'};
 const PICKS={youtube:[['TRENDING','__trending'],['MUSIC','top hit songs'],['LOFI','lofi study music'],['GAMING','gaming videos'],['COMEDY','funny comedy videos'],['NEWS','latest news headlines']],
   browser:[['NEWS','top news headlines today'],['WEATHER','weather today'],['CRICKET','live cricket scores']],
   maps:[['FOOD','restaurants near me'],['FUEL','petrol pump near me'],['MEDICAL','pharmacy near me']],
@@ -361,12 +442,29 @@ function apiOK(){
   if(!S.key&&S.base.includes('api.openai.com')){status='NO API KEY';appMsg='ADD YOUR API KEY ON THE START SCREEN';return false}
   return true;
 }
+function dskStop(){dskOn=false;try{dsk.removeAttribute('src')}catch(e){}}
+function dskStart(){dskOn=true;dsk.src='/desktop.mjpg?'+piQ()+'&n='+Date.now()}
+function dskSend(m){ if(!PI.ok) return; try{fetch('/input?'+piQ(),{method:'POST',body:JSON.stringify(m),keepalive:true}).catch(()=>{})}catch(e){} }
+function dskXY(){
+  const vp=viewports(H-(S.vr?0:56))[0], g=appGeom(vp), sh=vp.s*5*g.u;
+  return {x:clamp((g.cx+sh-g.ca.x)/g.ca.w,0,1),y:clamp((g.cy-g.ca.y)/g.ca.h,0,1)};
+}
+function dskPointer(force){
+  if(app!=='desktop'||!dskOn||!S.vr&&!force) return;
+  const now=performance.now(); if(!force&&(now-dskSent.t<40)) return;
+  const p=dskXY(); if(!force&&Math.abs(p.x-dskSent.x)<.0015&&Math.abs(p.y-dskSent.y)<.0015) return;
+  dskSent={x:p.x,y:p.y,t:now}; dskSend({t:'move',x:p.x,y:p.y});
+}
+function dskClick(b,n){ const p=dskXY(); dskSent={x:p.x,y:p.y,t:performance.now()}; dskSend({t:'click',b:b||1,n:n||1,x:p.x,y:p.y}); clickFx=time; beep(700,.04) }
+function dskTapAt(px,py){const g=appGeom(viewports(H-56)[0]),x=(px-g.ca.x)/g.ca.w,y=(py-g.ca.y)/g.ca.h; if(x<0||x>1||y<0||y>1) return; dskSend({t:'click',b:1,x,y}); beep(700,.04)}
+function dskTell(t){dskNote=t;dskNoteAt=performance.now()}
 function goHome(){
-  app=null; appMsg=''; ytTok++; ytLoading=false; ytId=''; mapQ=''; siteUrl=''; siteLoc=''; yt={list:[],i:0}; pending=null;
+  dskStop(); app=null; appMsg=''; ytTok++; ytLoading=false; ytId=''; mapQ=''; siteUrl=''; siteLoc=''; yt={list:[],i:0}; pending=null;
   stopAndClear(); pageIdx=0; recenter(true); status='ONLINE';
 }
 function openApp(name,q,mode){
-  app=name; targets=[]; track=''; hlUntil=0; stopAndClear(); appMsg=''; ytId=''; mapQ=''; siteUrl=''; siteLoc=''; pageIdx=0; recenter(true);
+  dskStop(); app=name; targets=[]; track=''; hlUntil=0; stopAndClear(); appMsg=''; ytId=''; mapQ=''; siteUrl=''; siteLoc=''; pageIdx=0; recenter(true);
+  if(name==='desktop'){ if(PI.ok){dskStart();appMsg=''} else appMsg='THE PI DESKTOP NEEDS THE RASPBERRY PI SERVER (SEE THE PI FOLDER)'; return }
   if(q) appQuery(q,mode);
   else appMsg=name==='youtube'?'SAY WHAT TO WATCH, OR PICK A CATEGORY':name==='maps'?'SAY A PLACE, OR PICK ONE':name==='site'?'SAY A SITE NAME (WIKIPEDIA, REDDIT...) OR WHAT TO SEARCH FOR':'SAY WHAT TO SEARCH FOR, OR PICK ONE';
 }
@@ -405,12 +503,20 @@ async function findVideos(q,page){
   const seen=new Map(); src.forEach(v=>{if(/^[\w-]{11}$/.test(v.id)&&!seen.has(v.id)) seen.set(v.id,v.title||'VIDEO')});
   return [...seen].slice(0,40).map(([id,title])=>({id,title}));
 }
+async function proxySearch(q,cont){
+  const u=S.proxy+'/yt?'+(cont?'c='+encodeURIComponent(cont.c)+'&k='+encodeURIComponent(cont.k||'')+'&v='+encodeURIComponent(cont.v||''):'q='+encodeURIComponent(q));
+  const j=await jget(u,8000);
+  return {list:(j.items||[]).filter(i=>i.id).map(i=>({id:i.id,title:i.title||'VIDEO',dur:i.dur||'',by:i.by||''})),next:j.next?{c:j.next,k:j.k,v:j.v}:null};
+}
 async function ytSearch(q,mode){
   const tok=++ytTok; ytId=''; ytLoading=true; appMsg=q==='__trending'?'LOADING TRENDING':'SEARCHING YOUTUBE'; status='SEARCHING';
   try{
-    const list=await findVideos(q,1); if(tok!==ytTok||app!=='youtube') return;
+    let list=[],next=null;
+    if(S.proxy){try{const r=await proxySearch(q==='__trending'?'trending now':q);list=r.list;next=r.next}catch(e){}}
+    const viaProxy=list.length>=2; if(!viaProxy) list=await findVideos(q,1);
+    if(tok!==ytTok||app!=='youtube') return;
     if(!list.length){appMsg='NO VIDEOS FOUND. TRY ANOTHER SEARCH.';yt={list:[],i:0,pg:0,q,page:1,more:false}}
-    else {yt={list,i:0,pg:0,q,page:1,more:q!=='__trending',note:''}; if(mode==='play') ytPlay(); else {ytView='list';ytId=''}}
+    else {yt={list,i:0,pg:0,q,page:1,more:viaProxy?!!next:q!=='__trending',next:viaProxy?next:null,note:''}; if(mode==='play') ytPlay(); else {ytView='list';ytId=''}}
   }catch(e){ if(tok===ytTok) appMsg='ERR: '+String(e.message||e).replace(/^Failed to execute 'fetch' on 'Window': /,'').slice(0,60) }
   if(tok===ytTok){ytLoading=false;status='ONLINE'}
 }
@@ -419,8 +525,11 @@ async function ytMore(){
   if(!yt.more){yt.note='NO MORE RESULTS';beep(300,.08);return false}
   ytLoading=true; let added=0;
   try{
-    const l=await findVideos(yt.q,yt.page+1), have=new Set(yt.list.map(v=>v.id)), n=l.filter(v=>!have.has(v.id));
+    const have=new Set(yt.list.map(v=>v.id)); let n;
+    if(yt.next){const r=await proxySearch(null,yt.next); n=r.list.filter(v=>!have.has(v.id)); yt.next=r.next; if(!r.next) yt.more=false}
+    else {const l=await findVideos(yt.q,yt.page+1); n=l.filter(v=>!have.has(v.id))}
     if(n.length){yt.list=yt.list.concat(n);yt.page++;added=n.length;yt.note=''} else {yt.more=false;yt.note='NO MORE RESULTS'}
+    if(!yt.more&&n.length) yt.note='LAST PAGE'
   }catch(e){yt.more=false;yt.note='NO MORE RESULTS'}
   ytLoading=false; return added>0;
 }
@@ -433,7 +542,7 @@ function ytSyncTick(now){
   if(ytTime>1&&ytTime1>0&&Math.abs(ytTime-ytTime1)>.6) ytCmd('seekTo',[ytTime+.15,true],1);
 }
 addEventListener('message',e=>{
-  if(e.data&&e.data.jv===1){if(e.data.t==='loc'&&e.source===fr[0].contentWindow) siteLoc=e.data.url;return}
+  if(e.data&&e.data.jv===1){if(e.data.t==='loc'&&e.source===fr[0].contentWindow) siteLoc=e.data.url; if(e.data.t==='hints'&&e.source===fr[0].contentWindow) dskTell(e.data.n?e.data.n+' LINKS. SAY CLICK 5':'NO LINKS ON SCREEN'); return}
   if(!/youtube/.test(e.origin||'')) return;
   let d=e.data; if(typeof d==='string'){try{d=JSON.parse(d)}catch(_){return}}
   if(!d||!d.event) return;
@@ -462,6 +571,13 @@ function siteClick(){
   const x=(g.cx+sh-g.ca.x)/g.ca.w, y=(g.cy-g.ca.y)/g.ca.h; if(x<0||x>1||y<0||y>1) return;
   siteMsg({t:'click',x,y}); clickFx=time; beep(700,.04);
 }
+let hovSent={x:-1,y:-1,t:0};
+function siteHover(){
+  if(app!=='site'||!frameOn||!S.vr) return; const now=performance.now(); if(now-hovSent.t<90) return;
+  const vp=viewports(H)[0], g=appGeom(vp), sh=vp.s*5*g.u, x=(g.cx+sh-g.ca.x)/g.ca.w, y=(g.cy-g.ca.y)/g.ca.h;
+  if(x<0||x>1||y<0||y>1||(Math.abs(x-hovSent.x)<.004&&Math.abs(y-hovSent.y)<.004)) return;
+  hovSent={x,y,t:now}; siteMsg({t:'hover',x,y});
+}
 function siteTapAt(px,py){
   if(!frameOn) return; const g=appGeom(viewports(H-56)[0]), x=(px-g.ca.x)/g.ca.w, y=(py-g.ca.y)/g.ca.h; if(x<0||x>1||y<0||y>1) return;
   siteMsg({t:'click',x,y}); beep(700,.04);
@@ -481,7 +597,8 @@ function placeFrames(vps){
     if(!w[i]||!vps[i]){f.style.display='none';continue}
     const g=appGeom(vps[i]), sh=vps[i].s*5*g.u;
     f.style.display='block'; f.style.left=Math.round(g.ca.x+sh)+'px'; f.style.top=Math.round(g.ca.y)+'px';
-    f.style.width=Math.round(g.ca.w)+'px'; f.style.height=Math.round(g.ca.h)+'px'; f.style.clipPath=g.clip||'none';
+    const cw=Math.round(g.cw||g.ca.w), ch=Math.round(g.ch||g.ca.h), z=g.z||1;
+    f.style.width=cw+'px'; f.style.height=ch+'px'; f.style.transformOrigin='0 0'; f.style.background=app==='site'?'#fff':'#000'; f.style.transform=z===1?'none':'scale('+z+')'; f.style.clipPath=g.clip||'none';
   }
 }
 
@@ -502,11 +619,30 @@ function appVoice(l,cmd){
     const mode=/^(play|watch)\b/.test(l)?'play':'list';
     ytSearch(l.replace(/^(?:play|search for|search|find|watch|show me|show)\s+/,'').replace(/\s+(?:on|in)\s+youtube$/,'')||l,mode); return true;
   }
+  if(app==='desktop'){
+    let m;
+    if((m=l.match(/^type\s+(.+)$/))){dskSend({t:'type',text:cmd.replace(/^\s*type\s+/i,'')});return true}
+    const K={'enter':'Return','return':'Return','backspace':'BackSpace','delete':'BackSpace','tab':'Tab','escape':'Escape','space':'space','new tab':'ctrl+t','close tab':'ctrl+w','close window':'alt+F4','refresh':'F5','reload':'F5','back':'alt+Left','forward':'alt+Right','address bar':'ctrl+l','select all':'ctrl+a','copy':'ctrl+c','paste':'ctrl+v','undo':'ctrl+z','page down':'Next','page up':'Prior','up':'Up','down':'Down','left':'Left','right':'Right'};
+    if(K[l]){dskSend({t:'key',key:K[l]});return true}
+    if(/^scroll down$/.test(l)){act('sdn');return true}
+    if(/^scroll up$/.test(l)){act('sup');return true}
+    if(/^(click|tap|select)$/.test(l)){dskPointer(true);dskClick(1);return true}
+    if(/^(double click|double tap)$/.test(l)){dskPointer(true);dskClick(1,2);return true}
+    if(/^right click$/.test(l)){dskPointer(true);dskClick(3);return true}
+    if(/^(bigger|zoom in)$/.test(l)){act('zin');return true}
+    if(/^(smaller|zoom out)$/.test(l)){act('zout');return true}
+    dskTell('SAY: TYPE ..., ENTER, NEW TAB, SCROLL DOWN, CLICK, HOME'); return true;
+  }
   if(app==='site'){
     let m;
     if(/^(back|go back)$/.test(l)){act('back');return true}
     if(/^scroll down$/.test(l)){act('sdn');return true}
     if(/^scroll up$/.test(l)){act('sup');return true}
+    const NW={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20};
+    if(/^(?:(?:show|hide|toggle|display)\s+(?:the\s+)?(?:link\s+)?(?:links|numbers|buttons)|links|numbers)$/.test(l)){siteMsg({t:'hints'});return true}
+    if((m=l.match(/^(?:click|open|press|tap|select|choose)\s+(?:link |number |button )?(\d{1,2}|[a-z]+)$/))&&(+m[1]||NW[m[1]])){siteMsg({t:'pick',n:+m[1]||NW[m[1]]});return true}
+    if(/^(zoom in|bigger)$/.test(l)){act('zin');return true}
+    if(/^(zoom out|smaller)$/.test(l)){act('zout');return true}
     if(/^(click|tap|select|press|open (this|that|it))$/.test(l)){siteClick();return true}
     if((m=l.match(/^type\s+(.+)$/))){siteMsg({t:'type',text:m[1]});return true}
     if(/^(enter|submit|search)$/.test(l)){siteMsg({t:'type',text:null,submit:true});return true}
@@ -517,6 +653,7 @@ function appVoice(l,cmd){
 }
 function command(cmd){
   const l=cmd.toLowerCase().trim().replace(/[.!?]+$/,''); let m;
+  if((m=l.match(/^(?:open|go to|start|launch)\s+(?:the\s+)?(?:pi |raspberry pi |computer |my )?desktop$/))){openApp('desktop');return}
   if(/^(go )?(home|back home|exit|close)( app| screen| menu)?$/.test(l)||/^(close|exit|leave) (the )?(app|youtube|browser|maps)$/.test(l)){ if(app){goHome();say('Home.')} return }
   if(/\b(exit|disable|turn off|leave) (vr|v r|virtual)/.test(l)){setVR(false);say('Leaving VR mode.');return}
   if(/\b(enter|enable|turn on|start) (vr|v r|virtual)/.test(l)){setVR(true);say('VR mode engaged.');return}
@@ -541,8 +678,8 @@ $('ui').addEventListener('submit',e=>{e.preventDefault();const v=$('cmd').value.
 /* ---------- VR, head tracking, input ---------- */
 function enterFS(){
   const el=document.documentElement;
-  try{(el.requestFullscreen||el.webkitRequestFullscreen||(()=>{})).call(el)}catch(e){}
-  try{screen.orientation&&screen.orientation.lock&&screen.orientation.lock('landscape').catch(()=>{})}catch(e){}
+  try{const r=(el.requestFullscreen||el.webkitRequestFullscreen||(()=>{})).call(el); if(r&&r.catch) r.catch(()=>{})}catch(e){}
+  try{const r=screen.orientation&&screen.orientation.lock&&screen.orientation.lock('landscape'); if(r&&r.catch) r.catch(()=>{})}catch(e){}
 }
 function vrEnter(){
   ori.need=true; ori.p0=0; viewAz=viewEl=tAz=tEl=0;
@@ -592,8 +729,13 @@ function act(id){
   else if(id==='tfm'){S.tf=Math.max(.8,+(S.tf-.1).toFixed(2));save()}
   else if(id==='tfp'){S.tf=Math.min(1.6,+(S.tf+.1).toFixed(2));save()}
   else if(id==='home') goHome();
-  else if(id==='sup') siteMsg({t:'scroll',dy:-300});
-  else if(id==='sdn') siteMsg({t:'scroll',dy:300});
+  else if(id==='sup') app==='desktop'?dskSend({t:'scroll',dy:-3}):siteMsg({t:'scroll',dy:-300});
+  else if(id==='sdn') app==='desktop'?dskSend({t:'scroll',dy:3}):siteMsg({t:'scroll',dy:300});
+  else if(id==='rclick') dskClick(3);
+  else if(id==='enter') dskSend({t:'key',key:'Return'});
+  else if(id==='zin'){app==='site'?S.sz=Math.min(1.5,+((S.sz||.8)+.1).toFixed(1)):S.dz=Math.min(3.4,+(S.dz+.3).toFixed(1));save()}
+  else if(id==='zout'){app==='site'?S.sz=Math.max(.4,+((S.sz||.8)-.1).toFixed(1)):S.dz=Math.max(1.1,+(S.dz-.3).toFixed(1));save()}
+  else if(id==='links') siteMsg({t:'hints'});
   else if(id==='back') siteMsg({t:'back'});
   else if(id==='pp'){ytPlaying?ytPause():ytResume()}
   else if(id==='next'){if(yt.i<yt.list.length-1){yt.i++;ytPlay()}else ytMore().then(ok=>{if(ok&&yt.i<yt.list.length-1&&ytView==='play'){yt.i++;ytPlay()}})}
@@ -630,7 +772,7 @@ function inputUp(){
   if(id==='__open'){const u=pendingUrl;pendingUrl=null;if(u) tryOpen(u);return}
   if(id===null){
     if(swipe.done){swipe.done=false;return}
-    const short=performance.now()-downT<250; pressEnd(); if(short){if(app==='site'){S.vr?siteClick():siteTapAt(swipe.x,swipe.y)}else if(S.vr) recenter()} return;
+    const short=performance.now()-downT<250; pressEnd(); if(short){if(app==='site'){S.vr?siteClick():siteTapAt(swipe.x,swipe.y)}else if(app==='desktop'){if(S.vr){dskPointer(true);dskClick(1)}else dskTapAt(swipe.x,swipe.y)}else if(S.vr) recenter()} return;
   }
   if(id==='up'||id==='down'){scrollDir=0;return}
   act(id);
@@ -646,11 +788,11 @@ addEventListener('keydown',e=>{if(e.target&&e.target.tagName==='INPUT')return;if
 
 /* ---------- start ---------- */
 async function openCam(){
-  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:PERF()?640:1280},height:{ideal:PERF()?480:720}},audio:false});
   vid.srcObject=stream; await vid.play();
 }
 async function start(vr){
-  readForm(); save(); $('err').textContent='';
+  readForm(); if(PI.ok&&PI.key&&!S.key) S.key=PI.key; save(); $('err').textContent='';
   const oriPerm=(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function')?DeviceOrientationEvent.requestPermission().catch(()=>'denied'):null;
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('err').textContent='Camera API unavailable. Open this page over HTTPS.';return}
   try{await openCam()}catch(e){$('err').textContent='Camera: '+(e.message||e);return}
@@ -671,6 +813,7 @@ async function start(vr){
   say('Systems online. Hold the screen to talk.');
 }
 $('go').onclick=()=>start(false); $('govr').onclick=()=>start(true);
+detectPi().then(()=>{ const m=location.search.match(/[?&]autostart=(vr|1)/); if(m&&PI.ok) setTimeout(()=>start(m[1]==='vr'),300) });
 
 /* ---------- world-locked menu items ---------- */
 // az = degrees around the viewer, el = pixels up/down at scale 1, w/h in pixels at scale 1
@@ -685,6 +828,7 @@ const ITEMS=[
   {id:'app_youtube',az:-AZ-11,el:-84,w:76,h:52,type:'tile',glyph:'yt',label:'YOUTUBE'},
   {id:'app_browser',az:-AZ+11,el:-84,w:76,h:52,type:'tile',glyph:'search',label:'AI SEARCH'},
   {id:'app_maps',az:-AZ-11,el:-24,w:76,h:52,type:'tile',glyph:'pin',label:'MAPS'},
+  {id:'app_desktop',az:-AZ,el:34,w:100,h:40,type:'btn',label:'PI DESKTOP'},
   {id:'app_site',az:-AZ+11,el:-24,w:76,h:52,type:'tile',glyph:'globe',label:'WEB'},
   {az:AZ,el:-136,type:'title',label:'SYSTEM'},
   {id:'web',az:AZ,el:-108,w:132,h:24,type:'toggle',label:'WEB SEARCH'},
@@ -719,7 +863,7 @@ function frame(ts){
   });
   targets=targets.filter(t=>t.miss<2||t.alpha>.03);
   logShown+=dt*logSpeed;
-  updateView();
+  updateView(); dskPointer(false); siteHover();
   hits=[]; scrollAcc=scrollDir*dt*5;
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
@@ -899,6 +1043,10 @@ function glyph(g,u){
   else if(g==='recenter'){ctx.moveTo(5*u,0);ctx.arc(0,0,5*u,0,TAU);ctx.moveTo(-8*u,0);ctx.lineTo(-3*u,0);ctx.moveTo(3*u,0);ctx.lineTo(8*u,0);ctx.moveTo(0,-8*u);ctx.lineTo(0,-3*u);ctx.moveTo(0,3*u);ctx.lineTo(0,8*u);ctx.stroke();ctx.beginPath();ctx.arc(0,0,1.5*u,0,TAU);ctx.fill()}
   else if(g==='home'){ctx.moveTo(-8*u,0);ctx.lineTo(0,-8*u);ctx.lineTo(8*u,0);ctx.moveTo(-5.5*u,-2*u);ctx.lineTo(-5.5*u,6*u);ctx.lineTo(5.5*u,6*u);ctx.lineTo(5.5*u,-2*u);ctx.stroke()}
   else if(g==='list'){for(let k=-1;k<=1;k++){ctx.moveTo(-6*u,k*5*u);ctx.lineTo(7*u,k*5*u)}ctx.stroke()}
+  else if(g==='minus'){ctx.moveTo(-6*u,0);ctx.lineTo(6*u,0);ctx.stroke()}
+  else if(g==='plus'){ctx.moveTo(-6*u,0);ctx.lineTo(6*u,0);ctx.moveTo(0,-6*u);ctx.lineTo(0,6*u);ctx.stroke()}
+  else if(g==='rclick'){ctx.rect(-5*u,-7*u,10*u,14*u);ctx.moveTo(0,-7*u);ctx.lineTo(0,-1*u);ctx.moveTo(0,-1*u);ctx.lineTo(-5*u,-1*u);ctx.stroke();ctx.fillRect(0,-7*u,5*u,6*u)}
+  else if(g==='enter'){ctx.moveTo(6*u,-6*u);ctx.lineTo(6*u,2*u);ctx.lineTo(-5*u,2*u);ctx.moveTo(-1*u,-2*u);ctx.lineTo(-5*u,2*u);ctx.lineTo(-1*u,6*u);ctx.stroke()}
   else if(g==='back'){ctx.moveTo(6*u,-5.5*u);ctx.lineTo(-5*u,0);ctx.lineTo(6*u,5.5*u);ctx.closePath();ctx.fill()}
   else if(g==='play'){ctx.moveTo(-3.5*u,-6*u);ctx.lineTo(6*u,0);ctx.lineTo(-3.5*u,6*u);ctx.closePath();ctx.fill()}
   else if(g==='pause'){ctx.rect(-5*u,-5.5*u,3.4*u,11*u);ctx.rect(1.6*u,-5.5*u,3.4*u,11*u);ctx.fill()}
@@ -938,25 +1086,37 @@ function decorEq(x,y,w,h,u){
 /* ---------- app screens (simplified: no Jarvis HUD, dot and dock stay) ---------- */
 function appGeom(vp){
   const u=Math.max(.7,Math.min(vp.w,vp.h)/400), hb=vp.hb, cx=vp.x+vp.w/2, cy=vp.circ?vp.y+vp.h/2:(vp.y+hb)/2;
+  if(app==='desktop'){
+    let ca,barEl;
+    const asp=(PI.size[1]||720)/(PI.size[0]||1280);
+    if(!S.vr){const w=vp.w,h=Math.round(w*asp);ca={x:0,y:cy-h*.7,w,h};barEl=(ca.y+ca.h+34*u-cy)/u}
+    else{
+      const PW=Math.round(vp.w*(S.dz||2)), PH=Math.round(PW*asp), sh=vp.s*5*u;
+      const px=clamp(viewAz*(PW/2/18),-PW/2,PW/2), py=clamp(viewEl*(PH/214),-PH/2,PH/2);
+      ca={x:cx+sh-PW/2-px,y:cy-PH/2-py,w:PW,h:PH}; barEl=vp.circ?88:((hb-vp.y)*.34/u);
+    }
+    return {u,cx,cy,ca,barEl};
+  }
   if(app==='site'){
     let ca,clip='none',barEl;
     if(!S.vr){ca={x:0,y:36,w:vp.w,h:Math.max(120,hb-36-72)};barEl=(ca.y+ca.h+34*u-cy)/u}
     else{
-      const PW=Math.round(vp.w*1.55), PH=Math.round(vp.h*1.5), sh=vp.s*5*u;
-      const px=clamp(viewAz*6.5,-PW/2,PW/2), py=clamp(viewEl,-PH/2,PH/2), left=cx+sh-PW/2-px, top=cy-PH/2-py;
-      ca={x:left,y:top,w:PW,h:PH};
-      if(vp.circ) clip=`circle(${vp.w/2-3*u}px at ${PW/2+px}px ${PH/2+py}px)`;
-      else clip=`inset(${Math.max(0,vp.y-top)}px ${Math.max(0,left+PW-(vp.x+vp.w+sh))}px ${Math.max(0,top+PH-(vp.y+vp.h))}px ${Math.max(0,vp.x+sh-left)}px)`;
+      const z=S.sz||.8, DW=Math.round(vp.w*1.1), DH=Math.round(vp.h*1.15), sh=vp.s*5*u;
+      const px=clamp(viewAz*(DW/2/16),-DW/2,DW/2), py=clamp(viewEl*1.7,-vp.h/2,DH-vp.h/2), left=cx+sh-DW/2-px, top=cy-vp.h/2-py;
+      ca={x:left,y:top,w:DW,h:DH};
+      if(vp.circ) clip=`circle(${(vp.w/2-3*u)/z}px at ${(DW/2+px)/z}px ${(cy-top)/z}px)`;
+      else clip=`inset(${Math.max(0,vp.y-top)/z}px ${Math.max(0,left+DW-(vp.x+vp.w+sh))/z}px ${Math.max(0,top+DH-(vp.y+vp.h))/z}px ${Math.max(0,vp.x+sh-left)/z}px)`;
       barEl=vp.circ?88:((hb-vp.y)*.34/u);
+      return {u,cx,cy,ca,barEl,clip,cw:Math.round(DW/z),ch:Math.round(DH/z),z};
     }
     return {u,cx,cy,ca,barEl,clip};
   }
   let w,h,y;
   if(!S.vr){w=vp.w;h=Math.round(w*9/16);y=cy-h*.75}
-  else if(vp.circ){w=vp.w*.74;h=w*9/16;y=cy-32*u-h/2}
+  else if(vp.circ){w=vp.w*.9;h=w*9/16;y=cy-24*u-h/2}
   else{w=Math.min(vp.w*.92,(hb-vp.y)*.5*16/9);h=w*9/16;y=cy-(hb-vp.y)*.1-h/2}
-  const ca={x:cx-w/2,y,w,h};
-  return {u,cx,cy,ca,barEl:(ca.y+ca.h+38*u-cy)/u};
+  const ca={x:cx-w/2,y,w,h}, base=app==='maps'?800:960;
+  return {u,cx,cy,ca,barEl:(ca.y+ca.h+34*u-cy)/u,cw:base,ch:Math.round(base*9/16),z:w/base};
 }
 function appIdle(){return !frameOn&&!ytLoading&&!(app==='browser'&&(logText||inflight))&&!(app==='youtube'&&yt.list.length)}
 function appItems(g){
@@ -968,17 +1128,31 @@ function appItems(g){
       rows.push({id:'vid:'+idx,az:0,el:(k-2)*30-20,w:216,h:26,type:'btn',label:String(idx+1).padStart(2,'0')+'  '+String(yt.list[idx].title).toUpperCase().replace(/[^\x20-\x7E]/g,'').slice(0,26)})}
   }
   else if(app==='youtube'){ctl.push(['prev','prev','PREVIOUS'],['back10','back10','BACK 10 S'],['pp',ytPlaying?'pause':'play',ytPlaying?'PAUSE':'PLAY'],['fwd10','fwd10','FORWARD 10 S'],['next','next','NEXT']); if(yt.list.length) ctl.push(['list','list','RESULTS'])}
-  else if(app==='site') ctl.push(['sup','up','SCROLL UP'],['sdn','down','SCROLL DOWN'],['back','back','BACK']);
+  else if(app==='desktop') ctl.push(['sup','up','SCROLL UP'],['sdn','down','SCROLL DOWN'],['zout','minus','SMALLER'],['zin','plus','BIGGER'],['rclick','rclick','RIGHT CLICK'],['enter','enter','ENTER']);
+  else if(app==='site') ctl.push(['sup','up','SCROLL UP'],['sdn','down','SCROLL DOWN'],['zout','minus','SMALLER'],['zin','plus','BIGGER'],['back','back','BACK'],['links','list','LINK NUMBERS']);
   else if(app==='browser') ctl.push(['up','up','SCROLL UP'],['down','down','SCROLL DOWN'],['clear','clear','CLEAR']);
   ctl.push(['recenter','recenter','RECENTER']);
   ctl.splice(Math.floor(ctl.length/2),0,['home','home','HOME']);
-  const n=ctl.length, out=ctl.map((c,i)=>({id:c[0],az:(i-(n-1)/2)*12,el:g.barEl,w:30,h:30,round:1,glyph:c[1],label:c[2]}));
+  const n=ctl.length, out=ctl.map((c,i)=>({id:c[0],az:(i-(n-1)/2)*((app==='desktop'||app==='site')?9:app==='youtube'?10.5:12),el:g.barEl,w:(app==='desktop'||app==='site')?26:app==='youtube'?28:30,h:(app==='desktop'||app==='site')?26:app==='youtube'?28:30,round:1,glyph:c[1],label:c[2]}));
   rows.forEach(r=>out.push(r));
   if(appIdle()&&PICKS[app]) PICKS[app].forEach((p,i,arr)=>out.push({id:'pick:'+p[1],az:(i%3-1)*20,el:(g.ca.y+g.ca.h/2-g.cy)/g.u+12+(arr.length>3?(Math.floor(i/3)-.5)*54:0),w:64,h:46,type:'tile',glyph:'search',label:p[0]}));
   return out;
 }
+function drawDesktop(vp,u,cx,cy,g){
+  ctx.fillStyle='#000'; ctx.fillRect(vp.x,vp.y,vp.w,vp.h);
+  if(dsk.naturalWidth) ctx.drawImage(dsk,g.ca.x,g.ca.y,g.ca.w,g.ca.h);
+  else{ctx.fillStyle=C;ctx.font=`600 ${11*u}px Rajdhani,monospace`;ctx.textAlign='center';ctx.fillText('CONNECTING TO THE PI DESKTOP',cx,cy)}
+  const top=Math.max(vp.y,0), sh=vp.s*5*u; ctx.save(); ctx.translate(sh,0);
+  ctx.strokeStyle=C;ctx.globalAlpha=.6;ctx.lineWidth=2*u;ctx.beginPath();
+  if(vp.circ) ctx.arc(cx-sh,vp.y+vp.h/2,vp.w/2-3*u,0,TAU); else ctx.rect(vp.x+3*u-sh,vp.y+3*u,vp.w-6*u,vp.h-6*u); ctx.stroke(); ctx.globalAlpha=1;
+  const pill=(t,y,col)=>{ctx.font=`700 ${8*u}px Orbitron,monospace`;ctx.textAlign='center';const w=ctx.measureText(t).width+14*u;ctx.fillStyle='rgba(0,14,22,.82)';ctx.fillRect(cx-w/2,y-9*u,w,13*u);ctx.fillStyle=col;ctx.fillText(t,cx,y)};
+  pill('PI DESKTOP',top+(vp.circ?30:22)*u,C);
+  pill(performance.now()-dskNoteAt<5000&&dskNote?dskNote:'MIC '+micLabel(),vp.circ?top+vp.h-26*u:vp.hb-12*u,holding?G:C);
+  ctx.restore();
+}
 function drawAppEye(vp,u,cx,cy,first){
   const g=appGeom(vp), ca=g.ca, sh=vp.s*5*u, top=Math.max(vp.y,0);
+  if(app==='desktop'&&PI.ok){drawDesktop(vp,u,cx,cy,g);return}
   const bg=ctx.createRadialGradient(cx,cy,10,cx,cy,Math.max(vp.w,vp.h)*.7); bg.addColorStop(0,'#06222c'); bg.addColorStop(1,'#010608');
   ctx.fillStyle=bg; ctx.fillRect(vp.x,vp.y,vp.w,vp.h); ctx.fillStyle=pat; ctx.fillRect(vp.x,vp.y,vp.w,vp.h);
   ctx.strokeStyle=C; ctx.globalAlpha=.5; ctx.lineWidth=1.5*u; ctx.beginPath();
@@ -1021,7 +1195,7 @@ function drawTop(vp){
     ctx.stroke();ctx.globalAlpha=1;
     const top=Math.max(vp.y,0); let host='';try{host=new URL(siteLoc||siteUrl).hostname.replace(/^www\./,'')}catch(e){}
     const pill=(t,y,col)=>{ctx.font=`700 ${8*u}px Orbitron,monospace`;ctx.textAlign='center';const w=ctx.measureText(t).width+14*u;ctx.fillStyle='rgba(0,14,22,.82)';ctx.fillRect(cx-w/2,y-9*u,w,13*u);ctx.fillStyle=col;ctx.fillText(t,cx,y)};
-    pill(host.toUpperCase().slice(0,30)||'LOADING',top+(vp.circ?30:22)*u,C);
+    pill(performance.now()-dskNoteAt<5000&&dskNote?dskNote:(host.toUpperCase().slice(0,30)||'LOADING'),top+(vp.circ?30:22)*u,C);
     pill('MIC '+micLabel(),vp.circ?top+vp.h-26*u:vp.hb-12*u,holding?G:C);
     if(!S.proxy) pill('NO PROXY SET: MANY SITES WILL BE BLANK',vp.circ?top+vp.h-42*u:vp.hb-30*u,'#ff8a7a');
   }
