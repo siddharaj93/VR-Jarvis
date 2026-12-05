@@ -36,12 +36,13 @@ button.alt{background:var(--g)}
 #ui button{padding:10px 14px}
 #vrbtn{position:fixed;top:max(8px,env(safe-area-inset-top));right:8px;z-index:6;display:none;padding:8px 12px;font-size:11px}
 #c{z-index:0}#c2{z-index:2}
-#fr iframe{position:fixed;left:0;top:0;border:0;z-index:1;pointer-events:none;display:none;background:#000}
+#fr .fw{position:fixed;overflow:hidden;z-index:1;pointer-events:none;display:none;background:#000}
+#fr iframe{position:absolute;left:0;top:0;border:0;pointer-events:none;background:#000}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="fr"><iframe id="f0" allow="autoplay; encrypted-media"></iframe><iframe id="f1" allow="autoplay; encrypted-media"></iframe></div>
+<div id="fr"><div class="fw" id="w0"><iframe id="f0" allow="autoplay; encrypted-media"></iframe></div><div class="fw" id="w1"><iframe id="f1" allow="autoplay; encrypted-media"></iframe></div></div>
 <canvas id="c2"></canvas>
 <video id="v" playsinline muted autoplay></video>
 
@@ -592,13 +593,18 @@ function placeFrames(vps){
   const w=[wantSrc(false),S.vr?wantSrc(true):''];
   frameOn=!!w[0];
   for(let i=0;i<2;i++){
-    const f=fr[i], want=w[i]||'about:blank';
+    const f=fr[i], box=f.parentNode, want=w[i]||'about:blank';
     if(want!==frSrc[i]){frSrc[i]=want;f.src=want}
-    if(!w[i]||!vps[i]){f.style.display='none';continue}
-    const g=appGeom(vps[i]), sh=vps[i].s*5*g.u;
-    f.style.display='block'; f.style.left=Math.round(g.ca.x+sh)+'px'; f.style.top=Math.round(g.ca.y)+'px';
+    if(!w[i]||!vps[i]){box.style.display='none';continue}
+    const vp=vps[i], g=appGeom(vp), sh=vp.s*5*g.u, own=(app==='site'||app==='desktop')?0:sh;
+    // each eye gets its own clipping box, so one page can never spill into the other eye
+    box.style.display='block'; box.style.left=Math.round(vp.x)+'px'; box.style.top=Math.round(vp.y)+'px';
+    box.style.width=Math.round(vp.w)+'px'; box.style.height=Math.round(vp.h)+'px';
+    box.style.borderRadius=vp.circ?'50%':'0'; box.style.clipPath=vp.circ?'circle(50% at 50% 50%)':'none';
     const cw=Math.round(g.cw||g.ca.w), ch=Math.round(g.ch||g.ca.h), z=g.z||1;
-    f.style.width=cw+'px'; f.style.height=ch+'px'; f.style.transformOrigin='0 0'; f.style.background=app==='site'?'#fff':'#000'; f.style.transform=z===1?'none':'scale('+z+')'; f.style.clipPath=g.clip||'none';
+    f.style.left=Math.round(g.ca.x+own-vp.x)+'px'; f.style.top=Math.round(g.ca.y-vp.y)+'px';
+    f.style.width=cw+'px'; f.style.height=ch+'px'; f.style.transformOrigin='0 0'; f.style.transform=z===1?'none':'scale('+z+')';
+    f.style.background=app==='site'?'#fff':'#000';
   }
 }
 
