@@ -432,7 +432,7 @@ const PICKS={youtube:[['TRENDING','__trending'],['MUSIC','top hit songs'],['LOFI
   browser:[['NEWS','top news headlines today'],['WEATHER','weather today'],['CRICKET','live cricket scores']],
   maps:[['FOOD','restaurants near me'],['FUEL','petrol pump near me'],['MEDICAL','pharmacy near me']],
   site:[['WIKI','wikipedia'],['NEWS','bbc news'],['REDDIT','reddit']]};
-let app=null, appMsg='', yt={list:[],i:0}, ytId='', ytPlaying=true, ytTime=0, ytTime1=0, ytLoading=false, ytView='play', ytTok=0, ytSync=0, mapQ='', frameOn=false, siteUrl='', siteLoc='', clickFx=-9;
+let app=null, appMsg='', yt={list:[],i:0}, ytId='', ytPlaying=true, ytTime=0, ytTime1=0, ytLoading=false, ytView='play', ytTok=0, ytSync=0, ytDur0=0,ytDur1=0,ytSt1=-1,ytStamp0=0,ytStamp1=0,ytHold=-1,ytHoldT=0,ytCool=0,ytVol=100,ytMuted=false,ytRate=1,ytCC=false, mapQ='', frameOn=false, siteUrl='', siteLoc='', clickFx=-9;
 const fr=[$('f0'),$('f1')], frSrc=['about:blank','about:blank'];
 function tryOpen(url){let w=null;try{w=window.open(url,'jarvis_ext')}catch(e){}return w}
 function doLaunch(url,name){
@@ -536,13 +536,32 @@ async function ytMore(){
   ytLoading=false; return added>0;
 }
 function playYtId(id){ app='youtube'; siteUrl=''; siteLoc=''; mapQ=''; appMsg=''; yt={list:[{id,title:'LINKED VIDEO'}],i:0,pg:0,q:'',page:1,more:false,next:null,note:''}; ytPlay(); recenter(true) }
-function ytPlay(){ytTime=ytTime1=0;ytPlaying=true;appMsg='';ytView='play';yt.pg=Math.floor(yt.i/5);ytId=yt.list[yt.i].id}
+function ytPlay(){ytTime=ytTime1=0;ytDur0=ytDur1=0;ytSt1=-1;ytHold=-1;ytRate=1;ytCC=false;ytCool=performance.now()+3000;ytStamp0=ytStamp1=0;ytPlaying=true;appMsg='';ytView='play';yt.pg=Math.floor(yt.i/5);ytId=yt.list[yt.i].id}
+let ytNoteT='',ytNoteAt=-9e9;
+function ytNote(t){ytNoteT=t;ytNoteAt=performance.now()}
 function ytCmd(fn,args,only){fr.forEach((f,i)=>{if(only!=null&&only!==i)return;try{f.contentWindow.postMessage(JSON.stringify({event:'command',func:fn,args:args||[]}),'*')}catch(e){}})}
 function ytPause(){ytPlaying=false;ytCmd('pauseVideo')}
-function ytResume(){ytPlaying=true;ytCmd('playVideo')}
+function ytResume(){ytPlaying=true;ytCmd('playVideo');ytCool=performance.now()+1500}
+const RATES=[1,1.25,1.5,2,.5,.75];
+function ytEst(i,now){const t=i?ytTime1:ytTime, st=i?ytStamp1:ytStamp0; return t+((ytPlaying&&ytHold<0&&st)?Math.min(1,(now-st)/1000):0)}
+function ytApplyAudio(){ // audible eye = left, or the eye that shows an ad
+  const aud=ytHold>=0?ytHold:0;
+  [0,1].forEach(i=>{ytCmd(i===aud&&!ytMuted?'unMute':'mute',[],i); if(i===aud) ytCmd('setVolume',[ytVol],i)});
+}
 function ytSyncTick(now){
-  if(app!=='youtube'||!S.vr||!ytId||!ytPlaying||now-ytSync<3000) return; ytSync=now;
-  if(ytTime>1&&ytTime1>0&&Math.abs(ytTime-ytTime1)>.6) ytCmd('seekTo',[ytTime+.15,true],1);
+  if(app!=='youtube'||!S.vr||!ytId||ytView!=='play'||now-ytSync<350) return; ytSync=now;
+  const both=ytDur0>0&&ytDur1>0, diff=Math.abs(ytDur0-ytDur1);
+  if(both&&diff>1.5&&ytHold<0){ // an ad is playing in one eye only: pause the other so they stay together
+    ytHold=ytDur0<ytDur1?0:1; const clean=1-ytHold; ytHoldT=ytEst(clean,now); ytCmd('pauseVideo',[],clean); ytApplyAudio(); return}
+  if(ytHold>=0){
+    if(both&&diff>1.5){ytCmd('pauseVideo',[],1-ytHold); return}
+    const t=ytHoldT; ytHold=-1; ytCool=now+2000; ytCmd('seekTo',[t,true]); if(ytPlaying) ytCmd('playVideo'); ytApplyAudio(); return}
+  if(!ytPlaying||now<ytCool) return;
+  if(ytSt1!==1&&ytSt1!==3&&ytSt1!==-1) {ytCmd('playVideo',[],1)}
+  if(ytTime>1&&ytTime1>0){
+    const e0=ytEst(0,now), e1=ytEst(1,now), d=e0-e1;
+    if(Math.abs(d)>.22){ ytCool=now+1500; ytCmd('seekTo',[e0+.12,true],1) }
+  }
 }
 addEventListener('message',e=>{
   if(e.data&&e.data.jv===1){if(e.data.t==='loc'&&e.source===fr[0].contentWindow) siteLoc=e.data.url; if(e.data.t==='yt'&&e.source===fr[0].contentWindow&&/^[\w-]{11}$/.test(e.data.id)) playYtId(e.data.id); if(e.data.t==='hints'&&e.source===fr[0].contentWindow) dskTell(e.data.n?e.data.n+' LINKS. SAY CLICK 5':'NO LINKS ON SCREEN'); return}
@@ -552,13 +571,15 @@ addEventListener('message',e=>{
   const i=e.source===fr[0].contentWindow?0:e.source===fr[1].contentWindow?1:-1; if(i<0) return;
   if(d.event==='onError'){ if(i===0&&app==='youtube'&&ytView==='play'){beep(300,.08);act('next')} return }
   if(d.event!=='infoDelivery'||!d.info) return;
-  if(typeof d.info.currentTime==='number'){ if(i===0) ytTime=d.info.currentTime; else ytTime1=d.info.currentTime }
-  if(i===0&&d.info.playerState!=null){
+  if(typeof d.info.currentTime==='number'){ if(i===0){ytTime=d.info.currentTime;ytStamp0=performance.now()} else {ytTime1=d.info.currentTime;ytStamp1=performance.now()} }
+  if(typeof d.info.duration==='number'&&d.info.duration>0){ if(i===0) ytDur0=d.info.duration; else ytDur1=d.info.duration }
+  if(i===1&&d.info.playerState!=null) ytSt1=d.info.playerState;
+  if(i===0&&d.info.playerState!=null&&ytHold<0){
     if(d.info.playerState===0&&yt.i<yt.list.length-1) act('next');
     else if(d.info.playerState===1) ytPlaying=true; else if(d.info.playerState===2) ytPlaying=false;
   }
 });
-fr.forEach(f=>{f.onload=()=>{try{f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*')}catch(e){}}});
+fr.forEach(f=>{f.onload=()=>{setTimeout(()=>{if(app==='youtube'&&ytId){ytApplyAudio()}},1500);try{f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}),'*')}catch(e){}}});
 const SITES={wikipedia:'https://en.m.wikipedia.org/',reddit:'https://old.reddit.com/',bbc:'https://www.bbc.com/news','bbc news':'https://www.bbc.com/news',cnn:'https://lite.cnn.com/',ndtv:'https://www.ndtv.com/',github:'https://github.com/',stackoverflow:'https://stackoverflow.com/','stack overflow':'https://stackoverflow.com/','hacker news':'https://news.ycombinator.com/',amazon:'https://www.amazon.in/',flipkart:'https://www.flipkart.com/',imdb:'https://m.imdb.com/','the hindu':'https://www.thehindu.com/',cricinfo:'https://www.espncricinfo.com/',duckduckgo:'https://duckduckgo.com/html/',weather:'https://wttr.in/'};
 function siteTarget(t){
   t=String(t).toLowerCase().trim().replace(/^(?:the )?(?:website |site )?/,'').replace(/\s+(?:website|site)$/,'');
@@ -614,6 +635,14 @@ function placeFrames(vps){
 function appVoice(l,cmd){
   if(app==='youtube'){
     if(/^(pause|stop)( the)?( video)?$/.test(l)){ytPause();return true}
+    if(/^(mute|unmute)( the)?( video| sound)?$/.test(l)){act('ymute');return true}
+    if(/^(volume up|louder|turn it up)$/.test(l)){act('yvu');return true}
+    if(/^(volume down|quieter|turn it down)$/.test(l)){act('yvd');return true}
+    if(/^(speed|change speed|faster|slower|playback speed)$/.test(l)){act('yspd');return true}
+    if(/^(captions|subtitles|cc|toggle captions)( on| off)?$/.test(l)){act('ycc');return true}
+    if(/^(restart|start over|from the start)( the)?( video)?$/.test(l)){act('yrestart');return true}
+    if(/^(back|rewind|skip back) (30|thirty)( seconds)?$/.test(l)){act('yb30');return true}
+    if(/^(forward|skip|skip forward) (30|thirty)( seconds)?$/.test(l)){act('yf30');return true}
     if(/^(play|resume|continue)( the)?( video)?$/.test(l)&&ytId){ytResume();return true}
     if(/^next( video| one)?$/.test(l)){act(ytView==='list'?'lpg+':'next');return true}
     if(/^(previous|go back|back)( video| one)?$/.test(l)){act(ytView==='list'?'lpg-':'prev');return true}
@@ -755,6 +784,14 @@ function act(id){
   else if(id==='prev'){if(yt.i>0){yt.i--;ytPlay()}else ytCmd('seekTo',[0,true])}
   else if(id==='back10') ytCmd('seekTo',[Math.max(0,ytTime-10),true]);
   else if(id==='fwd10') ytCmd('seekTo',[ytTime+10,true]);
+  else if(id==='yrestart'){ytCmd('seekTo',[0,true]);ytCool=performance.now()+1500}
+  else if(id==='yb30'){ytCmd('seekTo',[Math.max(0,ytTime-30),true]);ytCool=performance.now()+1500}
+  else if(id==='yf30'){ytCmd('seekTo',[ytTime+30,true]);ytCool=performance.now()+1500}
+  else if(id==='yvd'){ytVol=Math.max(0,ytVol-20);ytMuted=false;ytApplyAudio();ytNote('VOLUME '+ytVol)}
+  else if(id==='yvu'){ytVol=Math.min(100,ytVol+20);ytMuted=false;ytApplyAudio();ytNote('VOLUME '+ytVol)}
+  else if(id==='ymute'){ytMuted=!ytMuted;ytApplyAudio();ytNote(ytMuted?'MUTED':'SOUND ON')}
+  else if(id==='yspd'){ytRate=RATES[(RATES.indexOf(ytRate)+1)%RATES.length];ytCmd('setPlaybackRate',[ytRate]);ytNote('SPEED '+ytRate+'X')}
+  else if(id==='ycc'){ytCC=!ytCC;ytCmd(ytCC?'loadModule':'unloadModule',['captions']);ytCmd('setOption',['captions','track',ytCC?{languageCode:'en'}:{}]);ytNote(ytCC?'CAPTIONS ON (IF AVAILABLE)':'CAPTIONS OFF')}
   else if(id==='app_news') openApp('browser','top news headlines today');
   else if(id.startsWith('app_')) openApp(id.slice(4));
   else if(id.startsWith('pick:')) appQuery(id.slice(5));
@@ -1068,6 +1105,9 @@ function glyph(g,u){
   else if(g==='pin'){ctx.moveTo(4.5*u,-3*u);ctx.arc(0,-3*u,4.5*u,0,TAU);ctx.moveTo(-4*u,0);ctx.lineTo(0,9*u);ctx.lineTo(4*u,0);ctx.stroke();ctx.beginPath();ctx.arc(0,-3*u,1.6*u,0,TAU);ctx.fill()}
   else if(g==='mail'){ctx.rect(-9*u,-6*u,18*u,12*u);ctx.moveTo(-9*u,-6*u);ctx.lineTo(0,1*u);ctx.lineTo(9*u,-6*u);ctx.stroke()}
   else if(g==='book'){ctx.font=`700 ${14*u}px Orbitron,monospace`;ctx.textAlign='center';ctx.fillText('W',0,5*u)}
+  else if(g==='mute'){ctx.moveTo(-7*u,-3*u);ctx.lineTo(-3*u,-3*u);ctx.lineTo(1*u,-7*u);ctx.lineTo(1*u,7*u);ctx.lineTo(-3*u,3*u);ctx.lineTo(-7*u,3*u);ctx.closePath();ctx.fill();ctx.beginPath();if(ytMuted){ctx.moveTo(4*u,-4*u);ctx.lineTo(9*u,4*u);ctx.moveTo(9*u,-4*u);ctx.lineTo(4*u,4*u)}else{ctx.arc(1*u,0,5*u,-.9,.9);ctx.moveTo(1*u,0)}ctx.stroke()}
+  else if(g==='spd'){ctx.font=`700 ${9*u}px Orbitron,monospace`;ctx.textAlign='center';ctx.fillText(ytRate+'x',0,3*u)}
+  else if(g==='cc'){ctx.font=`700 ${10*u}px Orbitron,monospace`;ctx.textAlign='center';ctx.fillText('CC',0,3.5*u);if(ytCC){ctx.beginPath();ctx.moveTo(-8*u,7*u);ctx.lineTo(8*u,7*u);ctx.stroke()}}
   else if(g==='news'){ctx.rect(-9*u,-7*u,18*u,14*u);ctx.moveTo(-6*u,-3*u);ctx.lineTo(6*u,-3*u);ctx.moveTo(-6*u,1*u);ctx.lineTo(6*u,1*u);ctx.moveTo(-6*u,5*u);ctx.lineTo(1*u,5*u);ctx.stroke()}
 }
 function decorSchem(x,y,w,h,u){
@@ -1135,7 +1175,10 @@ function appItems(g){
     for(let k=0;k<5;k++){const idx=yt.pg*5+k; if(idx>=yt.list.length) break;
       rows.push({id:'vid:'+idx,az:0,el:(k-2)*30-20,w:216,h:26,type:'btn',label:String(idx+1).padStart(2,'0')+'  '+String(yt.list[idx].title).toUpperCase().replace(/[^\x20-\x7E]/g,'').slice(0,26)})}
   }
-  else if(app==='youtube'){ctl.push(['prev','prev','PREVIOUS'],['back10','back10','BACK 10 S'],['pp',ytPlaying?'pause':'play',ytPlaying?'PAUSE':'PLAY'],['fwd10','fwd10','FORWARD 10 S'],['next','next','NEXT']); if(yt.list.length) ctl.push(['list','list','RESULTS'])}
+  else if(app==='youtube'){
+    const y2=(g.ca.y-21*g.u-g.cy)/g.u, r2=[['yrestart','prev','RESTART VIDEO'],['yb30','back10','BACK 30 S'],['yvd','minus','VOLUME DOWN'],['ymute','mute','MUTE'],['yvu','plus','VOLUME UP'],['yf30','fwd10','FORWARD 30 S'],['yspd','spd','SPEED'],['ycc','cc','CAPTIONS']];
+    if(ytView==='play'&&ytId) r2.forEach((c,k)=>rows.push({id:c[0],az:(k-(r2.length-1)/2)*6.8,el:y2,w:22,h:22,round:1,glyph:c[1],label:c[2]}));
+    ctl.push(['prev','prev','PREVIOUS'],['back10','back10','BACK 10 S'],['pp',ytPlaying?'pause':'play',ytPlaying?'PAUSE':'PLAY'],['fwd10','fwd10','FORWARD 10 S'],['next','next','NEXT']); if(yt.list.length) ctl.push(['list','list','RESULTS'])}
   else if(app==='desktop') ctl.push(['sup','up','SCROLL UP'],['sdn','down','SCROLL DOWN'],['zout','minus','SMALLER'],['zin','plus','BIGGER'],['rclick','rclick','RIGHT CLICK'],['enter','enter','ENTER']);
   else if(app==='site') ctl.push(['sup','up','SCROLL UP'],['sdn','down','SCROLL DOWN'],['zout','minus','SMALLER'],['zin','plus','BIGGER'],['back','back','BACK'],['links','list','LINK NUMBERS']);
   else if(app==='browser') ctl.push(['up','up','SCROLL UP'],['down','down','SCROLL DOWN'],['clear','clear','CLEAR']);
@@ -1172,6 +1215,8 @@ function drawAppEye(vp,u,cx,cy,first){
   if(app==='youtube'&&yt.list[yt.i]&&ytId){
     ctx.font=`600 ${9*u}px Rajdhani,monospace`; ctx.globalAlpha=.85; let t=(yt.list[yt.i].title||'')+'  ('+(yt.i+1)+'/'+yt.list.length+')'; const mw=vp.w*.62;
     while(t.length>4&&ctx.measureText(t).width>mw) t=t.slice(0,-2); ctx.fillText(t,cx,top+(vp.circ?48:40)*u); ctx.globalAlpha=1;
+    const nt=ytHold>=0?'AD PLAYING IN ONE EYE - HOLDING BOTH':(performance.now()-ytNoteAt<2000?ytNoteT:'');
+    if(nt){ctx.font=`700 ${8*u}px Orbitron,monospace`;const w=ctx.measureText(nt).width+14*u,yy=top+(vp.circ?62:54)*u;ctx.fillStyle='rgba(0,14,22,.85)';ctx.fillRect(cx-w/2,yy-9*u,w,13*u);ctx.fillStyle=ytHold>=0?'#ffb020':C;ctx.fillText(nt,cx,yy)}
   }
   if(!frameOn&&app==='youtube'&&ytView==='list'&&yt.list.length){
     ctx.font=`700 ${8*u}px Orbitron,monospace`; ctx.fillStyle=C; ctx.globalAlpha=.9;
