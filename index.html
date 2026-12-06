@@ -42,7 +42,7 @@ button.alt{background:var(--g)}
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="fr"><div class="fw" id="w0"><iframe id="f0" allow="autoplay; encrypted-media"></iframe></div><div class="fw" id="w1"><iframe id="f1" allow="autoplay; encrypted-media"></iframe></div></div>
+<div id="fr"><div class="fw" id="w0"><iframe id="f0" allow="autoplay; encrypted-media; accelerometer; gyroscope"></iframe></div><div class="fw" id="w1"><iframe id="f1" allow="autoplay; encrypted-media; accelerometer; gyroscope"></iframe></div></div>
 <canvas id="c2"></canvas>
 <video id="v" playsinline muted autoplay></video>
 
@@ -428,7 +428,7 @@ function heardLine(cx,y,u,maxW){
 /* ---------- in-VR apps ---------- */
 const PHONE_APPS={gmail:['Gmail','https://mail.google.com/'],wikipedia:['Wikipedia','https://en.wikipedia.org/']};
 const APP_NAME={youtube:'YOUTUBE',browser:'AI SEARCH',maps:'MAPS',site:'WEB',desktop:'PI DESKTOP'};
-const PICKS={youtube:[['TRENDING','__trending'],['MUSIC','top hit songs'],['LOFI','lofi study music'],['GAMING','gaming videos'],['COMEDY','funny comedy videos'],['NEWS','latest news headlines']],
+const PICKS={youtube:[['TRENDING','__trending'],['MUSIC','top hit songs'],['LOFI','lofi study music'],['GAMING','gaming videos'],['COMEDY','funny comedy videos'],['360 VR','__360']],
   browser:[['NEWS','top news headlines today'],['WEATHER','weather today'],['CRICKET','live cricket scores']],
   maps:[['FOOD','restaurants near me'],['FUEL','petrol pump near me'],['MEDICAL','pharmacy near me']],
   site:[['WIKI','wikipedia'],['NEWS','bbc news'],['REDDIT','reddit']]};
@@ -504,17 +504,18 @@ async function findVideos(q,page){
   const seen=new Map(); src.forEach(v=>{if(/^[\w-]{11}$/.test(v.id)&&!seen.has(v.id)) seen.set(v.id,v.title||'VIDEO')});
   return [...seen].slice(0,40).map(([id,title])=>({id,title}));
 }
-async function proxySearch(q,cont){
-  const u=S.proxy+'/yt?'+(cont?'c='+encodeURIComponent(cont.c)+'&k='+encodeURIComponent(cont.k||'')+'&v='+encodeURIComponent(cont.v||''):'q='+encodeURIComponent(q));
+async function proxySearch(q,cont,f){
+  const u=S.proxy+'/yt?'+(f?'f='+f+'&':'')+(cont?'c='+encodeURIComponent(cont.c)+'&k='+encodeURIComponent(cont.k||'')+'&v='+encodeURIComponent(cont.v||''):'q='+encodeURIComponent(q));
   const j=await jget(u,8000);
   return {list:(j.items||[]).filter(i=>i.id).map(i=>({id:i.id,title:i.title||'VIDEO',dur:i.dur||'',by:i.by||''})),next:j.next?{c:j.next,k:j.k,v:j.v}:null};
 }
 async function ytSearch(q,mode){
-  const tok=++ytTok; ytId=''; ytLoading=true; appMsg=q==='__trending'?'LOADING TRENDING':'SEARCHING YOUTUBE'; status='SEARCHING';
+  const tok=++ytTok; ytId=''; ytLoading=true; appMsg=q==='__trending'?'LOADING TRENDING':q==='__360'?'LOADING 360 VIDEOS':'SEARCHING YOUTUBE'; status='SEARCHING';
   try{
     let list=[],next=null;
-    if(S.proxy){try{const r=await proxySearch(q==='__trending'?'trending now':q);list=r.list;next=r.next}catch(e){}}
-    const viaProxy=list.length>=2; if(!viaProxy) list=await findVideos(q,1);
+    const qs=q==='__trending'?'trending now':q==='__360'?'360 vr video':q;
+    if(S.proxy){try{const r=await proxySearch(qs,null,q==='__360'?'360':'');list=r.list;next=r.next}catch(e){}}
+    const viaProxy=list.length>=2; if(!viaProxy) list=await findVideos(q==='__trending'?q:qs,1);
     if(tok!==ytTok||app!=='youtube') return;
     if(!list.length){appMsg='NO VIDEOS FOUND. TRY ANOTHER SEARCH.';yt={list:[],i:0,pg:0,q,page:1,more:false}}
     else {yt={list,i:0,pg:0,q,page:1,more:viaProxy?!!next:q!=='__trending',next:viaProxy?next:null,note:''}; if(mode==='play') ytPlay(); else {ytView='list';ytId=''}}
@@ -527,13 +528,14 @@ async function ytMore(){
   ytLoading=true; let added=0;
   try{
     const have=new Set(yt.list.map(v=>v.id)); let n;
-    if(yt.next){const r=await proxySearch(null,yt.next); n=r.list.filter(v=>!have.has(v.id)); yt.next=r.next; if(!r.next) yt.more=false}
+    if(yt.next){const r=await proxySearch(null,yt.next,''); n=r.list.filter(v=>!have.has(v.id)); yt.next=r.next; if(!r.next) yt.more=false}
     else {const l=await findVideos(yt.q,yt.page+1); n=l.filter(v=>!have.has(v.id))}
     if(n.length){yt.list=yt.list.concat(n);yt.page++;added=n.length;yt.note=''} else {yt.more=false;yt.note='NO MORE RESULTS'}
     if(!yt.more&&n.length) yt.note='LAST PAGE'
   }catch(e){yt.more=false;yt.note='NO MORE RESULTS'}
   ytLoading=false; return added>0;
 }
+function playYtId(id){ app='youtube'; siteUrl=''; siteLoc=''; mapQ=''; appMsg=''; yt={list:[{id,title:'LINKED VIDEO'}],i:0,pg:0,q:'',page:1,more:false,next:null,note:''}; ytPlay(); recenter(true) }
 function ytPlay(){ytTime=ytTime1=0;ytPlaying=true;appMsg='';ytView='play';yt.pg=Math.floor(yt.i/5);ytId=yt.list[yt.i].id}
 function ytCmd(fn,args,only){fr.forEach((f,i)=>{if(only!=null&&only!==i)return;try{f.contentWindow.postMessage(JSON.stringify({event:'command',func:fn,args:args||[]}),'*')}catch(e){}})}
 function ytPause(){ytPlaying=false;ytCmd('pauseVideo')}
@@ -543,7 +545,7 @@ function ytSyncTick(now){
   if(ytTime>1&&ytTime1>0&&Math.abs(ytTime-ytTime1)>.6) ytCmd('seekTo',[ytTime+.15,true],1);
 }
 addEventListener('message',e=>{
-  if(e.data&&e.data.jv===1){if(e.data.t==='loc'&&e.source===fr[0].contentWindow) siteLoc=e.data.url; if(e.data.t==='hints'&&e.source===fr[0].contentWindow) dskTell(e.data.n?e.data.n+' LINKS. SAY CLICK 5':'NO LINKS ON SCREEN'); return}
+  if(e.data&&e.data.jv===1){if(e.data.t==='loc'&&e.source===fr[0].contentWindow) siteLoc=e.data.url; if(e.data.t==='yt'&&e.source===fr[0].contentWindow&&/^[\w-]{11}$/.test(e.data.id)) playYtId(e.data.id); if(e.data.t==='hints'&&e.source===fr[0].contentWindow) dskTell(e.data.n?e.data.n+' LINKS. SAY CLICK 5':'NO LINKS ON SCREEN'); return}
   if(!/youtube/.test(e.origin||'')) return;
   let d=e.data; if(typeof d==='string'){try{d=JSON.parse(d)}catch(_){return}}
   if(!d||!d.event) return;
@@ -594,7 +596,7 @@ function placeFrames(vps){
   frameOn=!!w[0];
   for(let i=0;i<2;i++){
     const f=fr[i], box=f.parentNode, want=w[i]||'about:blank';
-    if(want!==frSrc[i]){frSrc[i]=want;f.src=want}
+    if(want!==frSrc[i]){ if(app==='site') f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms'); else f.removeAttribute('sandbox'); frSrc[i]=want;f.src=want }
     if(!w[i]||!vps[i]){box.style.display='none';continue}
     const vp=vps[i], g=appGeom(vp), sh=vp.s*5*g.u, own=(app==='site'||app==='desktop')?0:sh;
     // each eye gets its own clipping box, so one page can never spill into the other eye
